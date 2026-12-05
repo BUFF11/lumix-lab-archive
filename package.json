@@ -1,0 +1,14 @@
+{
+  "name": "lumix-lab-archive",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A personal, offline archive of LUMIX Lab creator LUTs.",
+  "scripts": {
+    "build": "node scripts/build-data.mjs",
+    "build:fast": "node scripts/build-data.mjs --skip-files",
+    "validate": "node scripts/validate-data.mjs",
+    "test": "node scripts/test-core.mjs",
+    "check": "node scripts/test-core.mjs && node scripts/validate-data.mjs"
+  }
+}

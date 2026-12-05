@@ -1,0 +1,83 @@
+{
+  "generatedAt": "2026-12-05T06:00:59.020Z",
+  "totals": {
+    "luts": 210,
+    "creators": 57,
+    "countries": 12,
+    "styles": 14,
+    "scenes": 18,
+    "movie": 95,
+    "still": 115
+  },
+  "dateRange": {
+    "min": "2024-02-21",
+    "max": "2026-11-20"
+  },
+  "unknownDates": 4,
+  "missingDetails": [],
+  "missingAfter": [],
+  "missingBefore": [],
+  "missingIcons": [],
+  "missingZips": [],
+  "zipErrors": [],
+  "genreCounts": {
+    "still": 115,
+    "movie": 95
+  },
+  "styleCounts": {
+    "LCLASN": 4,
+    "709L": 2,
+    "STD": 44,
+    "VLOG": 95,
+    "LMONO": 1,
+    "NAT": 35,
+    "LMONOD": 2,
+    "CNED2": 10,
+    "PORT": 6,
+    "VIVD": 5,
+    "LAND": 3,
+    "LEICAMONO": 1,
+    "FLAT": 1,
+    "CNEV2": 1
+  },
+  "countryCounts": {
+    "CHN": 49,
+    "GBR": 37,
+    "LMX": 14,
+    "SWE": 1,
+    "IRL": 22,
+    "AUS": 3,
+    "HUN": 1,
+    "JPN": 41,
+    "USA": 23,
+    "IND": 6,
+    "FRA": 10,
+    "CAN": 3
+  },
+  "sceneCounts": {
+    "retro": 57,
+    "portrait": 64,
+    "cinema": 79,
+    "street": 26,
+    "food": 9,
+    "daily": 49,
+    "landscape": 53,
+    "snow": 9,
+    "seascape": 11,
+    "mono": 12,
+    "architecture": 10,
+    "indoor": 13,
+    "travel": 16,
+    "wedding": 3,
+    "night": 15,
+    "sunset": 10,
+    "flowers": 4,
+    "stage": 6
+  },
+  "genreWarnings": [],
+  "creatorCountryWarnings": [],
+  "duplicateCreators": 33,
+  "withAfter": 210,
+  "withBefore": 210,
+  "withZip": 210
+}

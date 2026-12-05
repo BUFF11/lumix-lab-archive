@@ -1,0 +1,20 @@
+{
+  "lut_0205": ["seascape", "snow", "street", "portrait", "daily"],
+  "lut_0150": ["landscape", "retro", "daily"],
+  "lut_0123": ["sunset", "portrait", "daily"],
+  "lut_0122": ["seascape", "travel", "landscape"],
+  "lut_0121": ["sunset", "seascape", "daily"],
+  "lut_0013": ["sunset", "daily", "travel"],
+  "lut_0005": ["sunset", "landscape", "daily"],
+  "lut_0083": ["cinema", "street", "night"],
+  "lut_0138": ["landscape", "cinema", "travel"],
+  "lut_0125": ["seascape", "travel", "landscape"],
+  "lut_0103": ["landscape", "travel", "snow"],
+  "lut_0104": ["landscape", "travel", "snow"],
+  "lut_0165": ["snow", "cinema", "landscape"],
+  "lut_0151": ["snow", "landscape", "daily"],
+  "lut_0134": ["cinema", "portrait", "daily"],
+  "lut_0135": ["cinema", "portrait", "daily"],
+  "lut_0114": ["night", "street", "cinema"],
+  "lut_0111": ["retro", "street", "daily"]
+}

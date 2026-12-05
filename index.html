@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0a0b" />
+    <meta
+      name="description"
+      content="LUMIX Lab 创作者 LUT 个人档案：210 款 LUT 的本地镜像、前后对比、简介与场景检索。"
+    />
+    <title>LUMIX Lab Archive · 创作者 LUT 档案</title>
+    <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/css/style.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#app">跳到主要内容</a>
+    <header id="site-header" class="site-header"></header>
+    <main id="app" tabindex="-1"></main>
+    <footer id="site-footer" class="site-footer"></footer>
+
+    <div class="search-modal" id="search-modal" hidden>
+      <div class="search-modal__backdrop" data-close-search></div>
+      <div
+        class="search-modal__panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="站内搜索"
+      >
+        <div class="search-modal__bar">
+          <svg class="search-modal__icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m16.5 16.5 4 4"></path>
+          </svg>
+          <input
+            id="global-search"
+            type="search"
+            placeholder="搜索 LUT、作者、场景、简介…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="搜索 LUT、作者、场景或简介"
+          />
+          <kbd>ESC</kbd>
+          <button class="icon-btn search-modal__close" type="button" data-close-search aria-label="关闭搜索">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+          </button>
+        </div>
+        <div class="search-results" id="search-results"></div>
+        <div class="search-modal__foot">
+          <span>按标题、作者、格调、国家、场景与简介检索</span>
+          <span><kbd>↵</kbd> 查看全部结果</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <noscript>
+      <p style="padding: 2rem; color: #f4f1ea; background: #0a0a0b">
+        这是一个静态浏览站，需要启用 JavaScript 才能查看 LUT 档案。
+      </p>
+    </noscript>
+
+    <script src="assets/js/data/luts.js"></script>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/app.js"></script>
+  </body>
+</html>

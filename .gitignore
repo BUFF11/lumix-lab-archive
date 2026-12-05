@@ -1,0 +1,14 @@
+# Local build caches and temporary tools — never deploy these.
+.cache/
+.tools/
+deploy/
+node_modules/
+
+# OS noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Local env
+.env
+.env.*
