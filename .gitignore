@@ -2,6 +2,7 @@
 .cache/
 .tools/
 deploy/
+public/
 node_modules/
 
 # OS noise
