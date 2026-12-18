@@ -3,12 +3,15 @@
 
   var DATA = window.LUT_DATA;
   var C = window.LUTCore;
+  var E = window.LUTEngine;
   var app = document.getElementById('app');
   var header = document.getElementById('site-header');
   var footer = document.getElementById('site-footer');
   var searchModal = document.getElementById('search-modal');
   var searchInput = document.getElementById('global-search');
   var searchResults = document.getElementById('search-results');
+  var compareDock = document.getElementById('compare-dock');
+  var photoUploadInput = document.getElementById('photo-upload-input');
   var toastEl = document.getElementById('toast');
 
   if (!DATA || !C) {
@@ -32,15 +35,277 @@
   var revealObserver = null;
   var searchTimer = null;
   var searchSuggestionTimer = null;
+  var noteTimer = null;
+
+  /* ---------- Persistent User State (Theme, Favorites, Notes, Compare) ---------- */
+
+  var THEME_KEY = 'lumix_archive_theme_v1';
+  var FAV_KEY = 'lumix_archive_favorites_v1';
+  var CMP_KEY = 'lumix_archive_compare_v1';
+  var MAX_COMPARE = 4;
+
+  function readStorage(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      var parsed = JSON.parse(raw);
+      return parsed != null ? parsed : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) { /* ignore quota / private mode */ }
+  }
+
+  var favoritesMap = (function () {
+    var obj = readStorage(FAV_KEY, {});
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+  })();
+
+  var compareList = (function () {
+    var arr = readStorage(CMP_KEY, []);
+    if (!Array.isArray(arr)) return [];
+    return arr.filter(function (code) { return LUT_BY_CODE.has(code); }).slice(0, MAX_COMPARE);
+  })();
+
+  var sessionPhoto = null; // { url, name, width, height, img }
+  var detailPreviewMode = 'official'; // 'official' | 'photo'
+  var detailIntensity = 1;
+  var comparePageState = {
+    mode: 'official', // 'official' | 'photo'
+    intensity: 1,
+    showBefore: false,
+    pickerOpen: false,
+    pickerQuery: '',
+  };
+  var favPageState = { q: '', sort: 'saved-desc' };
+  var pendingPhotoAction = null; // 'detail' | 'compare'
+
+  function getTheme() {
+    return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  }
+
+  function setTheme(theme) {
+    var next = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
+    var meta = document.getElementById('theme-color-meta');
+    if (meta) meta.setAttribute('content', next === 'light' ? '#f5f1e8' : '#0a0a0b');
+    updateThemeButtons();
+  }
+
+  function updateThemeButtons() {
+    var isLight = getTheme() === 'light';
+    document.querySelectorAll('[data-toggle-theme]').forEach(function (btn) {
+      btn.setAttribute('aria-pressed', String(isLight));
+      btn.setAttribute('title', isLight ? '切换到深色暗房模式' : '切换到浅色画册模式');
+      btn.innerHTML = isLight
+        ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"></path></svg>'
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path></svg>';
+    });
+  }
+
+  function isFavorite(code) {
+    return !!(favoritesMap[code] && favoritesMap[code].savedAt);
+  }
+
+  function favoriteCodesSet() {
+    var set = new Set();
+    Object.keys(favoritesMap).forEach(function (code) {
+      if (favoritesMap[code] && favoritesMap[code].savedAt && LUT_BY_CODE.has(code)) {
+        set.add(code);
+      }
+    });
+    return set;
+  }
+
+  function getNote(code) {
+    return (favoritesMap[code] && favoritesMap[code].note) || '';
+  }
+
+  function setNote(code, text) {
+    var clean = String(text || '');
+    var entry = favoritesMap[code] || { savedAt: null, note: '' };
+    entry.note = clean;
+    if (!entry.savedAt && !clean.trim()) {
+      delete favoritesMap[code];
+    } else {
+      favoritesMap[code] = entry;
+    }
+    writeStorage(FAV_KEY, favoritesMap);
+    syncFavoriteUI(code);
+  }
+
+  function toggleFavorite(code) {
+    if (!LUT_BY_CODE.has(code)) return false;
+    var entry = favoritesMap[code] || { savedAt: null, note: '' };
+    if (entry.savedAt) {
+      entry.savedAt = null;
+      if (!entry.note || !entry.note.trim()) delete favoritesMap[code];
+      else favoritesMap[code] = entry;
+      toast('已取消收藏');
+    } else {
+      entry.savedAt = new Date().toISOString();
+      favoritesMap[code] = entry;
+      toast('已加入收藏 ♥');
+    }
+    writeStorage(FAV_KEY, favoritesMap);
+    syncFavoriteUI(code);
+    updateNavBadges();
+    if (currentRoute && currentRoute.segments[0] === 'favorites') {
+      render();
+    } else if (browse && browse.filters.fav) {
+      syncBrowse();
+    }
+    return isFavorite(code);
+  }
+
+  function isCompared(code) {
+    return compareList.indexOf(code) >= 0;
+  }
+
+  function toggleCompare(code) {
+    if (!LUT_BY_CODE.has(code)) return;
+    var idx = compareList.indexOf(code);
+    if (idx >= 0) {
+      compareList.splice(idx, 1);
+      toast('已从对比栏移除');
+    } else {
+      if (compareList.length >= MAX_COMPARE) {
+        toast('最多同时对比 ' + MAX_COMPARE + ' 款 LUT，请先移除一款', 3200);
+        return;
+      }
+      compareList.push(code);
+      toast('已加入对比（' + compareList.length + '/' + MAX_COMPARE + '）');
+    }
+    writeStorage(CMP_KEY, compareList);
+    syncCompareUI(code);
+    updateNavBadges();
+    renderCompareDock();
+    if (currentRoute && currentRoute.segments[0] === 'compare') {
+      render();
+    }
+  }
+
+  function clearCompare() {
+    compareList = [];
+    writeStorage(CMP_KEY, compareList);
+    document.querySelectorAll('[data-toggle-compare]').forEach(function (btn) {
+      btn.classList.remove('is-active');
+      if (btn.classList.contains('card-pill--cmp')) btn.textContent = '+ 对比';
+      else btn.innerHTML = '+ 加入对比';
+    });
+    updateNavBadges();
+    renderCompareDock();
+    if (currentRoute && currentRoute.segments[0] === 'compare') {
+      render();
+    }
+  }
+
+  function syncFavoriteUI(code) {
+    var fav = isFavorite(code);
+    var note = getNote(code);
+    document.querySelectorAll('[data-toggle-fav="' + code + '"]').forEach(function (btn) {
+      btn.classList.toggle('is-active', fav);
+      btn.setAttribute('aria-pressed', String(fav));
+      if (btn.classList.contains('card-pill--fav')) {
+        btn.setAttribute('aria-label', fav ? '取消收藏' : '收藏');
+      } else {
+        btn.innerHTML = (fav ? '♥ 已收藏' : '♡ 收藏');
+      }
+    });
+    var cardEl = document.querySelector('.lut-card[data-code="' + code + '"]');
+    if (cardEl) {
+      var media = cardEl.querySelector('.lut-card__media');
+      if (media) {
+        var existingBadge = media.querySelector('.lut-card__note-badge');
+        if (note.trim()) {
+          if (!existingBadge) {
+            existingBadge = document.createElement('span');
+            existingBadge.className = 'lut-card__note-badge';
+            media.appendChild(existingBadge);
+          }
+          existingBadge.textContent = '✎ ' + note.trim().slice(0, 14) + (note.trim().length > 14 ? '…' : '');
+        } else if (existingBadge) {
+          existingBadge.remove();
+        }
+      }
+    }
+  }
+
+  function syncCompareUI(code) {
+    var cmp = isCompared(code);
+    document.querySelectorAll('[data-toggle-compare="' + code + '"]').forEach(function (btn) {
+      btn.classList.toggle('is-active', cmp);
+      btn.setAttribute('aria-pressed', String(cmp));
+      if (btn.classList.contains('card-pill--cmp')) {
+        btn.textContent = cmp ? '已对比' : '+ 对比';
+      } else {
+        btn.innerHTML = cmp ? '✓ 已在对比' : '+ 加入对比';
+      }
+    });
+  }
+
+  function updateNavBadges() {
+    var favCount = favoriteCodesSet().size;
+    var cmpCount = compareList.length;
+    var favBadge = document.querySelector('[data-nav-count="favorites"]');
+    if (favBadge) {
+      favBadge.textContent = favCount;
+      favBadge.hidden = favCount === 0;
+    }
+    var cmpBadge = document.querySelector('[data-nav-count="compare"]');
+    if (cmpBadge) {
+      cmpBadge.textContent = cmpCount;
+      cmpBadge.hidden = cmpCount === 0;
+    }
+  }
+
+  /* ---------- Fast Image Resolution & Fallback ---------- */
+
+  function cleanPath(p) {
+    return String(p || '').replace(/^\.?\//, '');
+  }
+
+  function resolveImageSources(relPath, remoteUrl) {
+    var path = cleanPath(relPath);
+    var gcoreBase = E ? E.GCORE_BASE : 'https://gcore.jsdelivr.net/gh/BUFF11/lumix-lab-archive@main/';
+    var list = [];
+    if (path) {
+      var isGithubPages = typeof location !== 'undefined' && location.hostname.indexOf('github.io') >= 0;
+      if (isGithubPages) {
+        list.push(gcoreBase + path);
+        list.push(path);
+      } else {
+        list.push(path);
+        list.push(gcoreBase + path);
+      }
+    }
+    if (remoteUrl) list.push(remoteUrl);
+    return list;
+  }
+
+  window.__lutImageLoad = function (img) {
+    img.classList.add('is-loaded');
+  };
 
   window.__lutImageFallback = function (img) {
-    var remote = img.getAttribute('data-remote');
-    if (remote && img.getAttribute('data-remote-tried') !== '1') {
-      img.setAttribute('data-remote-tried', '1');
-      img.src = remote;
-      return;
+    var raw = img.getAttribute('data-fallbacks') || '';
+    if (raw) {
+      var queue = raw.split('|').filter(Boolean);
+      if (queue.length) {
+        var next = queue.shift();
+        img.setAttribute('data-fallbacks', queue.join('|'));
+        img.src = next;
+        return;
+      }
     }
     img.classList.add('is-missing');
+    img.classList.add('is-loaded');
     img.removeAttribute('src');
     img.alt = '';
   };
@@ -103,20 +368,24 @@
   }
 
   function imageTag(options) {
-    var source = options.src || options.remote;
-    if (!source) return '<div class="media-placeholder">暂无样张</div>';
+    var sources = resolveImageSources(options.src, options.remote);
+    if (!sources.length) return '<div class="media-placeholder">暂无样张</div>';
+    var primary = sources[0];
+    var fallbacks = sources.slice(1).join('|');
     return (
       '<img class="' +
       attr(options.className || '') +
       '" src="' +
-      attr(source) +
-      '" data-remote="' +
-      attr(options.remote || '') +
+      attr(primary) +
+      '" data-fallbacks="' +
+      attr(fallbacks) +
       '" alt="' +
       attr(options.alt || '') +
       '" loading="' +
-      (options.eager ? 'eager' : 'lazy')
-      + '" decoding="async" draggable="false" onerror="window.__lutImageFallback(this)">'
+      (options.eager ? 'eager' : 'lazy') +
+      '"' +
+      (options.fetchPriority ? ' fetchpriority="' + attr(options.fetchPriority) + '"' : '') +
+      ' decoding="async" draggable="false" onload="window.__lutImageLoad(this)" onerror="window.__lutImageFallback(this)">'
     );
   }
 
@@ -131,6 +400,7 @@
       alt: opts.alt || (kind === 'before' ? lut.title + ' 原图' : lut.title + ' LUT 效果'),
       className: className,
       eager: eager,
+      fetchPriority: opts.fetchPriority,
     });
   }
 
@@ -148,18 +418,18 @@
   function avatar(creator, extraClass) {
     var size = extraClass ? ' ' + extraClass : '';
     if (!creator) return '<span class="avatar avatar--initial' + size + '">·</span>';
-    var src = creator.icon || creator.iconRemote;
-    if (!src) {
+    var sources = resolveImageSources(creator.icon, creator.iconRemote);
+    if (!sources.length) {
       return '<span class="avatar avatar--initial' + size + '">' + esc((creator.name || '?').slice(0, 1)) + '</span>';
     }
     return (
       '<img class="avatar' +
       size +
       '" src="' +
-      attr(src) +
-      '" data-remote="' +
-      attr(creator.iconRemote || '') +
-      '" alt="" loading="lazy" decoding="async" onerror="window.__lutImageFallback(this)">'
+      attr(sources[0]) +
+      '" data-fallbacks="' +
+      attr(sources.slice(1).join('|')) +
+      '" alt="" loading="lazy" decoding="async" onload="window.__lutImageLoad(this)" onerror="window.__lutImageFallback(this)">'
     );
   }
 
@@ -221,16 +491,8 @@
     );
   }
 
-  /* ---------- Downloads: try mirrors in order when Cloudflare is unreachable ---------- */
+  /* ---------- Downloads: raced mirrors + direct .cube extraction ---------- */
 
-  var ARCHIVE_REPO = 'BUFF11/lumix-lab-archive';
-  var ARCHIVE_BRANCH = 'main';
-  var ZIP_CDN_SOURCES = [
-    { name: 'jsDelivr CDN', base: 'https://cdn.jsdelivr.net/gh/' + ARCHIVE_REPO + '@' + ARCHIVE_BRANCH + '/' },
-    { name: 'jsDelivr Gcore', base: 'https://gcore.jsdelivr.net/gh/' + ARCHIVE_REPO + '@' + ARCHIVE_BRANCH + '/' },
-    { name: 'GitHub Raw', base: 'https://raw.githubusercontent.com/' + ARCHIVE_REPO + '/' + ARCHIVE_BRANCH + '/' },
-    { name: 'jsDelivr Fastly', base: 'https://fastly.jsdelivr.net/gh/' + ARCHIVE_REPO + '@' + ARCHIVE_BRANCH + '/' }
-  ];
   var activeDownloads = {};
 
   function zipPath(zip) {
@@ -243,32 +505,19 @@
     return (base || lut.code) + '.zip';
   }
 
-  function zipSources(zip) {
-    var path = zipPath(zip);
-    if (!path) return [];
-    var local = { name: '本站', url: path };
-    var mirrors = ZIP_CDN_SOURCES.map(function (source) {
-      return { name: source.name, url: source.base + path };
-    });
-    // Locally served copies (serve.py / LAN) are fastest from the same origin.
-    // The public site lives on workers.dev, which is blocked without a proxy
-    // in mainland China, so try the CDN mirrors first there.
-    var preferLocal =
-      location.protocol === 'http:' ||
-      location.hostname === 'localhost' ||
-      location.hostname === '127.0.0.1' ||
-      location.hostname === '::1';
-    return preferLocal ? [local].concat(mirrors) : mirrors.concat([local]);
+  function cubeDownloadName(lut) {
+    var base = lut.zipEntry ? String(lut.zipEntry).replace(/\.cube$/i, '') : lut.title || lut.code;
+    base = String(base).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return (base || lut.code) + '.cube';
   }
 
   function manualDownloadLinks(lut) {
-    var path = attr(zipPath(lut.zip));
+    var path = cleanPath(lut.zip);
     var name = attr(zipDownloadName(lut));
-    var links = ZIP_CDN_SOURCES.map(function (source) {
-      return '<a href="' + attr(source.base + zipPath(lut.zip)) + '" target="_blank" rel="noopener" download="' + name + '">' + esc(source.name) + '</a>';
-    });
-    links.push('<a href="' + path + '" download="' + name + '">本站</a>');
-    return links.join(' · ');
+    var sources = E ? E.getZipSources(path) : [];
+    return sources.map(function (source) {
+      return '<a href="' + attr(source.url) + '" target="_blank" rel="noopener" download="' + name + '">' + esc(source.name) + '</a>';
+    }).join(' · ');
   }
 
   function downloadButton(lut, className) {
@@ -290,134 +539,111 @@
       attr(lut.zipBytes || '') +
       '">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path></svg>' +
-      '下载 LUT <span>' + esc(C.formatBytes(lut.zipBytes)) + '</span></a>'
+      '<span class="btn__label">下载 LUT</span> <span class="btn__meta">' + esc(C.formatBytes(lut.zipBytes)) + '</span></a>'
     );
-  }
-
-  function readZipHead(blob) {
-    return new Promise(function (resolve, reject) {
-      var reader = new FileReader();
-      reader.onload = function () { resolve(new Uint8Array(reader.result || new ArrayBuffer(0))); };
-      reader.onerror = function () { reject(reader.error || new Error('读取失败')); };
-      reader.readAsArrayBuffer(blob.slice(0, 4));
-    });
-  }
-
-  function fetchZipBlob(url, expectedBytes, timeoutMs) {
-    return new Promise(function (resolve, reject) {
-      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      var settled = false;
-      var timer = setTimeout(function () {
-        if (controller) { try { controller.abort(); } catch (error) { /* ignore */ } }
-        fail(new Error('请求超时'));
-      }, timeoutMs);
-
-      function fail(error) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(error);
-      }
-
-      function succeed(blob) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(blob);
-      }
-
-      fetch(url, {
-        cache: 'no-store',
-        credentials: 'omit',
-        mode: 'cors',
-        signal: controller ? controller.signal : undefined
-      })
-        .then(function (response) {
-          if (!response.ok) throw new Error('HTTP ' + response.status);
-          return response.blob();
-        })
-        .then(function (blob) {
-          return readZipHead(blob).then(function (head) {
-            if (expectedBytes && blob.size !== expectedBytes) throw new Error('文件大小不符');
-            if (!(head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04)) {
-              throw new Error('不是有效的 zip 文件');
-            }
-            return blob;
-          });
-        })
-        .then(succeed, fail);
-    });
-  }
-
-  function saveZipBlob(blob, filename) {
-    var url = URL.createObjectURL(blob);
-    try {
-      var link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      link.rel = 'noopener';
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-    } catch (error) {
-      URL.revokeObjectURL(url);
-      return false;
-    }
-    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-    return true;
   }
 
   function startDownload(trigger) {
     var code = trigger.getAttribute('data-download');
     var lut = LUT_BY_CODE.get(code);
-    if (!lut || !lut.zip) return;
+    if (!lut || !lut.zip || !E) return;
     if (activeDownloads[code]) {
-      toast('正在获取下载，请稍候…');
+      toast('正在获取下载，请稍候…', 2000);
       return;
     }
     var filename = trigger.getAttribute('data-download-name') || zipDownloadName(lut);
     var expectedBytes = Number(trigger.getAttribute('data-download-bytes')) || Number(lut.zipBytes) || 0;
-    var sources = zipSources(lut.zip);
-    if (!sources.length) return;
     var buttons = document.querySelectorAll('[data-download="' + code + '"]');
     activeDownloads[code] = true;
     buttons.forEach(function (button) {
       button.classList.add('is-loading');
       button.setAttribute('aria-busy', 'true');
+      var lbl = button.querySelector('.btn__label');
+      if (lbl) lbl.textContent = '连接线路中…';
     });
-    toast('正在获取 ' + filename + ' …', 1400);
-    var attempt = 0;
+    toast('正在并发测速下载 ' + filename + ' …', 8000);
 
     function cleanup() {
       delete activeDownloads[code];
       buttons.forEach(function (button) {
         button.classList.remove('is-loading');
         button.removeAttribute('aria-busy');
+        var lbl = button.querySelector('.btn__label');
+        if (lbl) lbl.textContent = '下载 LUT';
       });
     }
 
-    function tryNext() {
-      if (attempt >= sources.length) {
+    E.fetchZipBytes(lut.zip, {
+      expectedBytes: expectedBytes,
+      onStatus: function (msg) {
+        buttons.forEach(function (button) {
+          var lbl = button.querySelector('.btn__label');
+          if (lbl) lbl.textContent = msg.replace(/^正在/, '').replace(/…$/, '…');
+        });
+      },
+    }).then(
+      function (res) {
         cleanup();
-        toast('下载失败：自动线路都没连上，请检查网络后重试，或点“下载线路”里的备用链接', 5200);
-        return;
-      }
-      var source = sources[attempt++];
-      fetchZipBlob(source.url, expectedBytes, 12000).then(function (blob) {
-        if (!saveZipBlob(blob, filename)) {
-          cleanup();
-          toast('文件已取到但保存失败，请点“下载线路”里的备用链接重试', 5200);
+        var blob = new Blob([res.bytes], { type: 'application/zip' });
+        var result = E.triggerBlobDownload(blob, filename);
+        if (!result.ok) {
+          toast('文件已取到但保存被拦截，请点“下载线路”里的直链重试', 5200);
           return;
         }
+        if (result.inAppBrowser) {
+          toast('已触发下载（' + res.sourceName + '）。若微信/QQ未弹出保存，请点右上角「在浏览器打开」', 5500);
+        } else {
+          toast('已开始下载：' + filename + '（' + res.sourceName + '）', 3200);
+        }
+      },
+      function () {
         cleanup();
-        toast('已开始下载：' + filename + '（' + source.name + '）', 3000);
-      }, function () {
-        tryNext();
-      });
-    }
+        toast('下载失败：自动线路都没连上，请检查网络后重试，或点“下载线路”里的备用链接', 5200);
+      }
+    );
+  }
 
-    tryNext();
+  function startCubeDownload(trigger) {
+    var code = trigger.getAttribute('data-download-cube');
+    var lut = LUT_BY_CODE.get(code);
+    if (!lut || !lut.zip || !E) return;
+    if (activeDownloads['cube_' + code]) return;
+    activeDownloads['cube_' + code] = true;
+    var originalText = trigger.textContent;
+    trigger.classList.add('is-loading');
+    trigger.setAttribute('aria-busy', 'true');
+    trigger.textContent = '提取中…';
+    toast('正在获取并提取 .cube 文件…', 6000);
+
+    E.fetchZipBytes(lut.zip, { expectedBytes: Number(lut.zipBytes) || 0 })
+      .then(function (res) {
+        return E.extractCubeFromZip(res.bytes).then(function (cube) {
+          return { cube: cube, sourceName: res.sourceName };
+        });
+      })
+      .then(
+        function (out) {
+          delete activeDownloads['cube_' + code];
+          trigger.classList.remove('is-loading');
+          trigger.removeAttribute('aria-busy');
+          trigger.textContent = originalText;
+          var name = cubeDownloadName(lut);
+          var blob = new Blob([out.cube.bytes], { type: 'text/plain;charset=utf-8' });
+          var result = E.triggerBlobDownload(blob, name);
+          if (!result.ok) {
+            toast('提取成功但保存被拦截，请改用“下载 LUT”或“下载线路”', 4500);
+            return;
+          }
+          toast('已提取并保存：' + name + '（' + out.sourceName + '）', 3200);
+        },
+        function (err) {
+          delete activeDownloads['cube_' + code];
+          trigger.classList.remove('is-loading');
+          trigger.removeAttribute('aria-busy');
+          trigger.textContent = originalText;
+          toast((err && err.message) || '提取 .cube 失败，请直接下载 .zip', 4200);
+        }
+      );
   }
 
   function card(lut, options) {
@@ -427,15 +653,27 @@
     var index = opts.index || 0;
     var delay = Math.min(index, 9) * 35;
     var scenes = (lut.sceneIds || []).slice(0, opts.scenes === false ? 0 : 2);
+    var fav = isFavorite(lut.code);
+    var cmp = isCompared(lut.code);
+    var note = getNote(lut.code).trim();
     return (
       '<article class="lut-card reveal" style="--reveal-delay:' + delay + 'ms" data-code="' + attr(lut.code) + '">' +
+      '<div class="lut-card__frame">' +
       '<a class="lut-card__media" href="' + lutHref(lut.code) + '" aria-label="查看 ' + attr(lut.title) + ' 详情">' +
       cardImage(lut, 'lut-card__after', { alt: lut.title + ' LUT 效果', eager: opts.eager && index < 4 }) +
       '<div class="lut-card__badges">' +
       styleTag(lut.styleCode) +
       (lut.officialTop ? '<span class="tag tag--top">官方热门</span>' : '<span></span>') +
       '</div>' +
+      (note ? '<span class="lut-card__note-badge">✎ ' + esc(note.slice(0, 14) + (note.length > 14 ? '…' : '')) + '</span>' : '') +
       '</a>' +
+      '<div class="lut-card__quick">' +
+      '<button class="card-pill card-pill--fav' + (fav ? ' is-active' : '') + '" type="button" data-toggle-fav="' + attr(lut.code) + '" aria-pressed="' + fav + '" aria-label="' + (fav ? '取消收藏' : '收藏') + '">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7-4.5-9-8.8C1.4 8.3 3.4 4.5 7 4.5c2 0 3.7 1.1 5 2.7 1.3-1.6 3-2.7 5-2.7 3.6 0 5.6 3.8 4 7.2-2 4.3-9 8.8-9 8.8Z"></path></svg>' +
+      '</button>' +
+      '<button class="card-pill card-pill--cmp' + (cmp ? ' is-active' : '') + '" type="button" data-toggle-compare="' + attr(lut.code) + '" aria-pressed="' + cmp + '">' + (cmp ? '已对比' : '+ 对比') + '</button>' +
+      '</div>' +
+      '</div>' +
       '<div class="lut-card__body">' +
       '<div class="lut-card__title-row"><h3 class="lut-card__title"><a href="' + lutHref(lut.code) + '">' +
       esc(lut.title) + '</a></h3><span class="lut-card__downloads">↓ ' + compactNumber(lut.downloads) + '</span></div>' +
@@ -464,8 +702,11 @@
 
   /* ---------- Header / footer ---------- */
 
-  function navLink(key, label, href) {
-    return '<a href="' + attr(href) + '" data-nav="' + attr(key) + '">' + esc(label) + '</a>';
+  function navLink(key, label, href, badgeKey) {
+    var badge = badgeKey
+      ? '<span class="nav-badge" data-nav-count="' + attr(badgeKey) + '" hidden>0</span>'
+      : '';
+    return '<a href="' + attr(href) + '" data-nav="' + attr(key) + '">' + esc(label) + badge + '</a>';
   }
 
   function renderHeader() {
@@ -479,16 +720,21 @@
       navLink('countries', '国家 · 作者', '#/countries') +
       navLink('timeline', '时间线', '#/timeline') +
       navLink('scenes', '场景', '#/scenes') +
+      navLink('favorites', '收藏', '#/favorites', 'favorites') +
+      navLink('compare', '对比', '#/compare', 'compare') +
       '</nav>' +
       '<div class="header-actions">' +
       '<button class="icon-btn" type="button" data-open-search aria-label="搜索">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m16.5 16.5 4 4"></path></svg>' +
       '</button>' +
+      '<button class="icon-btn" type="button" data-toggle-theme aria-label="切换深浅色主题"></button>' +
       '<a class="header-about" href="#/about">关于</a>' +
       '<button class="icon-btn menu-btn" type="button" data-toggle-menu aria-label="打开菜单" aria-expanded="false">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>' +
       '</button>' +
       '</div></div>';
+    updateThemeButtons();
+    updateNavBadges();
   }
 
   function renderFooter() {
@@ -499,7 +745,7 @@
       brandMarkup() +
       '<p>一个个人收藏的 LUMIX Lab 创作者 LUT 档案。把官方的社区目录、样张与说明收进本地，方便按格调、国家、时间和场景翻找。</p>' +
       '</div>' +
-      '<div class="footer-col"><h3>浏览</h3><a href="#/luts">全部 LUT</a><a href="#/styles">按照片格调</a><a href="#/countries">按国家 · 作者</a><a href="#/timeline">按时间顺序</a><a href="#/scenes">按适合场景</a></div>' +
+      '<div class="footer-col"><h3>浏览</h3><a href="#/luts">全部 LUT</a><a href="#/styles">按照片格调</a><a href="#/countries">按国家 · 作者</a><a href="#/timeline">按时间顺序</a><a href="#/scenes">按适合场景</a><a href="#/favorites">我的收藏</a><a href="#/compare">同屏对比</a></div>' +
       '<div class="footer-col"><h3>档案</h3><a href="#/about">关于这个档案</a><span>' + (meta.total || LUTS.length) + ' 款 LUT</span><span>' + (meta.creatorCount || (DATA.creators || []).length) + ' 位创作者</span><span>' + (meta.countryCount || 12) + ' 个国家 / 地区</span></div>' +
       '<div class="footer-col"><h3>构建</h3><span>数据快照 ' + esc(formatBuildDate(meta.generatedAt)) + '</span><span>本地镜像 · 仅供个人浏览</span><span class="mono">' + esc(meta.dateRange && meta.dateRange.min ? meta.dateRange.min + ' → ' + meta.dateRange.max : '日期待补全') + '</span></div>' +
       '</div>' +
@@ -507,7 +753,7 @@
   }
 
   function updateNav(top) {
-    var map = { home: 'home', '': 'home', luts: 'luts', lut: 'luts', styles: 'styles', countries: 'countries', creator: 'countries', timeline: 'timeline', scenes: 'scenes' };
+    var map = { home: 'home', '': 'home', luts: 'luts', lut: 'luts', styles: 'styles', countries: 'countries', creator: 'countries', timeline: 'timeline', scenes: 'scenes', favorites: 'favorites', compare: 'compare' };
     var active = map[top] || '';
     header.querySelectorAll('[data-nav]').forEach(function (link) {
       var isActive = link.getAttribute('data-nav') === active;
@@ -515,6 +761,35 @@
       if (isActive) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
+  }
+
+  function renderCompareDock() {
+    if (!compareDock) return;
+    var onComparePage = currentRoute && currentRoute.segments[0] === 'compare';
+    if (!compareList.length || onComparePage) {
+      compareDock.hidden = true;
+      compareDock.innerHTML = '';
+      return;
+    }
+    compareDock.hidden = false;
+    compareDock.innerHTML =
+      '<div class="compare-dock__inner">' +
+      '<div class="compare-dock__items">' +
+      compareList.map(function (code) {
+        var lut = LUT_BY_CODE.get(code);
+        if (!lut) return '';
+        return (
+          '<span class="compare-dock__chip">' +
+          '<a href="' + lutHref(lut.code) + '">' + esc(lut.title) + '</a>' +
+          '<button type="button" data-toggle-compare="' + attr(lut.code) + '" aria-label="移除 ' + attr(lut.title) + '">×</button>' +
+          '</span>'
+        );
+      }).join('') +
+      '</div>' +
+      '<div class="compare-dock__actions">' +
+      '<button class="btn btn--small btn--ghost" type="button" data-clear-compare>清空</button>' +
+      '<a class="btn btn--small btn--primary" href="#/compare">同屏对比 (' + compareList.length + '/' + MAX_COMPARE + ') →</a>' +
+      '</div></div>';
   }
 
   function closeMenu() {
@@ -633,7 +908,7 @@
 
     return (
       '<section class="hero reveal">' +
-      '<div class="hero__media">' + lutImage(hero, 'after', '', { eager: true, alt: hero.title + ' LUT 效果' }) + '</div>' +
+      '<div class="hero__media">' + lutImage(hero, 'after', '', { eager: true, fetchPriority: 'high', alt: hero.title + ' LUT 效果' }) + '</div>' +
       '<div class="hero__shade"></div>' +
       '<div class="hero__content">' +
       '<span class="eyebrow"><span class="dot"></span>LUMIX Lab · 创作者 LUT 档案</span>' +
@@ -755,6 +1030,38 @@
     );
   }
 
+  function quickFilterStrip() {
+    var f = browse.filters;
+    var favCount = favoriteCodesSet().size;
+    var quickStyles = [
+      { code: 'VLOG', label: 'V-Log' },
+      { code: 'STD', label: '标准' },
+      { code: 'NAT', label: '自然' },
+      { code: 'PORT', label: '人像' },
+    ];
+    var quickScenes = [
+      { id: 'retro', label: '复古' },
+      { id: 'night', label: '夜景' },
+      { id: 'seascape', label: '海边' },
+      { id: 'sunset', label: '日落' },
+      { id: 'mono', label: '黑白' },
+    ];
+    return (
+      '<div class="quick-strip" aria-label="快捷筛选">' +
+      '<button class="quick-pill' + (f.fav ? ' is-active' : '') + '" type="button" data-quick-fav>' +
+      '♥ 仅看收藏' + (favCount ? ' <span>' + favCount + '</span>' : '') + '</button>' +
+      quickStyles.map(function (s) {
+        var active = (f.style || []).indexOf(s.code) >= 0;
+        return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="style" data-quick-value="' + attr(s.code) + '">' + esc(s.label) + '</button>';
+      }).join('') +
+      quickScenes.map(function (sc) {
+        var active = (f.scene || []).indexOf(sc.id) >= 0;
+        return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="scene" data-quick-value="' + attr(sc.id) + '">' + esc(sc.label) + '</button>';
+      }).join('') +
+      '</div>'
+    );
+  }
+
   function browseMarkup() {
     return (
       '<section class="page page--browse">' +
@@ -762,6 +1069,7 @@
       '<h1>找到下一款<br><em>属于你的色彩</em>。</h1>' +
       '<p class="lede">按关键词、题材、格调、国家或场景筛选。所有筛选都会写进地址栏，方便收藏和分享。</p>' +
       '<div class="browse-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m16.5 16.5 4 4"></path></svg><input id="browse-search" type="search" placeholder="搜索标题、作者、国家、场景、简介…" value="' + attr(browse.filters.q) + '" autocomplete="off" spellcheck="false" aria-label="搜索 LUT"></div></div>' +
+      '<div id="quick-strip-wrap">' + quickFilterStrip() + '</div>' +
       '<div class="browse-toolbar">' + genreTabs() +
       '<div class="browse-toolbar__right">' + sortSelect() +
       '<button class="mobile-filter" type="button" data-open-filters aria-label="打开筛选">筛选 <span class="arrow">→</span></button></div></div>' +
@@ -795,8 +1103,9 @@
   }
 
   function updateFacetCounts() {
+    var favs = favoriteCodesSet();
     ['style', 'country', 'scene'].forEach(function (facet) {
-      var counts = C.facetCounts(LUTS, browse.filters, facet);
+      var counts = C.facetCounts(LUTS, browse.filters, facet, favs);
       document.querySelectorAll('[data-count-facet="' + facet + '"]').forEach(function (el) {
         var value = el.getAttribute('data-count-value');
         var count = counts[value] || 0;
@@ -813,7 +1122,7 @@
   }
 
   function updateGenreTabs() {
-    var counts = C.facetCounts(LUTS, browse.filters, 'genre');
+    var counts = C.facetCounts(LUTS, browse.filters, 'genre', favoriteCodesSet());
     var total = (counts.movie || 0) + (counts.still || 0);
     document.querySelectorAll('[data-genre-count]').forEach(function (el) {
       var key = el.getAttribute('data-genre-count') || '';
@@ -838,6 +1147,7 @@
     if (!el) return;
     var f = browse.filters;
     var bits = [];
+    if (f.fav) bits.push(chip('fav', '仅看收藏', '1'));
     if (f.q) bits.push(chip('q', '搜索：' + f.q, f.q));
     if (f.genre) bits.push(chip('genre', f.genre === 'movie' ? '电影' : '照片', f.genre));
     (f.style || []).forEach(function (code) { bits.push(chip('style', styleLabel(code), code)); });
@@ -879,13 +1189,16 @@
     ['style', 'country', 'scene'].forEach(function (key) {
       if (!Array.isArray(f[key])) f[key] = [];
     });
-    var filtered = C.filterLuts(LUTS, f);
+    var filtered = C.filterLuts(LUTS, f, favoriteCodesSet());
     browse.filtered = C.sortLuts(filtered, f.sort);
 
     document.querySelectorAll('[data-facet]').forEach(function (input) {
       var facet = input.getAttribute('data-facet');
       input.checked = (f[facet] || []).indexOf(input.value) >= 0;
     });
+
+    var quickWrap = document.getElementById('quick-strip-wrap');
+    if (quickWrap) quickWrap.innerHTML = quickFilterStrip();
 
     updateGenreTabs();
     updateFacetCounts();
@@ -922,7 +1235,8 @@
 
   function removeFilter(kind, value) {
     if (!browse) return;
-    if (kind === 'q') browse.filters.q = '';
+    if (kind === 'fav') browse.filters.fav = false;
+    else if (kind === 'q') browse.filters.q = '';
     else if (kind === 'genre') browse.filters.genre = '';
     else if (kind === 'creator') browse.filters.creator = '';
     else if (Array.isArray(browse.filters[kind])) {
@@ -935,7 +1249,7 @@
   function clearFilters() {
     if (!browse) return;
     var sort = browse.filters.sort;
-    browse.filters = { q: '', genre: '', style: [], country: [], scene: [], creator: '', sort: sort };
+    browse.filters = { q: '', genre: '', style: [], country: [], scene: [], creator: '', fav: false, sort: sort };
     browse.visible = PAGE_SIZE;
     syncBrowse();
   }
@@ -994,6 +1308,57 @@
     );
   }
 
+  function photoCompareMarkup(lut) {
+    if (!sessionPhoto) {
+      return (
+        '<div class="photo-drop">' +
+        '<p>上传一张自己的 JPG/PNG 照片，直接在浏览器里实时套用 <strong>' + esc(lut.title) + '</strong>，不会上传到任何服务器。</p>' +
+        '<button class="btn btn--primary" type="button" data-pick-photo="detail">选择照片开始试色</button>' +
+        '</div>'
+      );
+    }
+    return (
+      '<div class="compare compare--photo" id="compare" data-code="' + attr(lut.code) + '" style="--pos:50%">' +
+      '<canvas id="detail-lut-canvas" class="compare__img compare__after compare__canvas"></canvas>' +
+      '<img class="compare__img compare__before is-loaded" src="' + attr(sessionPhoto.url) + '" alt="原图">' +
+      '<div class="compare__divider"></div>' +
+      '<button class="compare__handle" id="compare-handle" type="button" role="slider" aria-label="对比原图与 LUT 效果" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span></span></button>' +
+      '<div class="compare__labels"><span>LUT 效果 (' + Math.round(detailIntensity * 100) + '%)</span><span>我的原图</span></div>' +
+      '<button class="compare__full" type="button" data-fullscreen aria-label="全屏查看对比"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M8 21H3v-5m13 5h5v-5"></path></svg></button>' +
+      '</div>' +
+      '<div class="photo-controls">' +
+      '<label class="intensity-slider"><span>强度</span><input type="range" min="0" max="100" value="' + Math.round(detailIntensity * 100) + '" data-detail-intensity="' + attr(lut.code) + '"><strong id="detail-intensity-val">' + Math.round(detailIntensity * 100) + '%</strong></label>' +
+      '<div class="photo-controls__btns">' +
+      '<button class="btn btn--small btn--ghost" type="button" data-pick-photo="detail">换一张照片</button>' +
+      '<button class="btn btn--small btn--primary" type="button" data-export-photo="' + attr(lut.code) + '">保存调色样图</button>' +
+      '</div></div>' +
+      (lut.styleGroup === 'video'
+        ? '<p class="vlog-hint">提示：此 LUT 基于视频/灰片格调（' + esc(styleLabel(lut.styleCode)) + '），普通直出 JPG 套用时反差可能偏大，可适当降低强度查看参考效果。</p>'
+        : '')
+    );
+  }
+
+  function renderDetailPhotoCanvas(code) {
+    if (detailPreviewMode !== 'photo' || !sessionPhoto || !E) return;
+    var lut = LUT_BY_CODE.get(code);
+    var canvas = document.getElementById('detail-lut-canvas');
+    if (!lut || !lut.zip || !canvas) return;
+    var labelEl = document.querySelector('#compare .compare__labels span:first-child');
+    if (labelEl) labelEl.textContent = '正在加载 LUT…';
+    E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0).then(
+      function (lut3d) {
+        var c = document.getElementById('detail-lut-canvas');
+        if (!c) return;
+        E.applyLutToCanvas(sessionPhoto.img, lut3d, c, { intensity: detailIntensity, maxEdge: 1280 });
+        var l = document.querySelector('#compare .compare__labels span:first-child');
+        if (l) l.textContent = 'LUT 效果 (' + Math.round(detailIntensity * 100) + '%)';
+      },
+      function (err) {
+        toast((err && err.message) || '加载 LUT 失败，请重试', 3600);
+      }
+    );
+  }
+
   function detailView(code) {
     var lut = code && LUT_BY_CODE.get(code);
     if (!lut) return notFoundView('没有找到这款 LUT', '地址里的编号可能不完整，回到全部档案再找一次。');
@@ -1002,7 +1367,12 @@
     var related = C.relatedLuts(LUTS, lut, 4);
     var style = STYLE_BY_CODE.get(lut.styleCode);
     var genreName = lut.genreName || (lut.genreCode === 'movie' ? '电影' : '照片');
+    var fav = isFavorite(lut.code);
+    var cmp = isCompared(lut.code);
+    var note = getNote(lut.code);
     pageTitle(lut.title);
+
+    var stageHtml = detailPreviewMode === 'photo' ? photoCompareMarkup(lut) : compareMarkup(lut);
 
     return (
       '<section class="page page--detail">' +
@@ -1023,14 +1393,25 @@
       (lut.sceneIds || []).map(function (id) { return '<a class="tag tag--scene" href="' + sceneHref(id) + '">' + esc(sceneOf(id).name) + '</a>'; }).join('') +
       '</div>' +
       '<div class="detail-actions">' + downloadButton(lut) +
+      (lut.zip ? '<button class="btn btn--ghost" type="button" data-download-cube="' + attr(lut.code) + '">提取 .cube</button>' : '') +
+      '<button class="btn btn--ghost' + (fav ? ' is-active' : '') + '" type="button" data-toggle-fav="' + attr(lut.code) + '" aria-pressed="' + fav + '">' + (fav ? '♥ 已收藏' : '♡ 收藏') + '</button>' +
+      '<button class="btn btn--ghost' + (cmp ? ' is-active' : '') + '" type="button" data-toggle-compare="' + attr(lut.code) + '" aria-pressed="' + cmp + '">' + (cmp ? '✓ 已在对比' : '+ 加入对比') + '</button>' +
       '<button class="btn btn--ghost" type="button" data-copy-url>复制链接</button>' +
-      '<a class="btn btn--ghost" href="' + styleHref(lut.styleCode) + '">同格调 <span class="arrow">→</span></a>' +
+      '</div>' +
+      '<div class="detail-note detail-note--personal">' +
+      '<div class="personal-note__head"><h3>我的备注</h3><span class="personal-note__status" id="note-status">' + (note ? '已保存' : '自动保存到本机') + '</span></div>' +
+      '<textarea class="personal-note__input" rows="2" placeholder="记录适用场景、相机参数、曝光建议或搭配风格…" data-note-input="' + attr(lut.code) + '">' + esc(note) + '</textarea>' +
       '</div>' +
       '<div class="detail-note"><h3>关于这款 LUT</h3><p>这里保存的是官方下载包中的 grid33 版本，可直接导入 LUMIX Lab。发布日期取自 zip 内 .cube 文件的时间戳，可能与实际上线日相差 1–2 天。</p></div>' +
       '</div>' +
-      '<div>' + compareMarkup(lut) +
+      '<div>' +
+      '<div class="preview-tabs" role="tablist" aria-label="预览模式">' +
+      '<button class="preview-tab' + (detailPreviewMode === 'official' ? ' is-active' : '') + '" type="button" data-detail-mode="official" data-code="' + attr(lut.code) + '" role="tab" aria-selected="' + (detailPreviewMode === 'official') + '">官方样张</button>' +
+      '<button class="preview-tab' + (detailPreviewMode === 'photo' ? ' is-active' : '') + '" type="button" data-detail-mode="photo" data-code="' + attr(lut.code) + '" role="tab" aria-selected="' + (detailPreviewMode === 'photo') + '">用我的照片试色' + (sessionPhoto ? ' · ' + esc(sessionPhoto.name.slice(0, 12)) : '') + '</button>' +
+      '</div>' +
+      '<div id="detail-compare-stage">' + stageHtml + '</div>' +
       '<div class="detail-note" style="margin-top:14px"><h3>文件信息</h3><p>' + (lut.zipEntry ? 'zip 内文件：' + esc(lut.zipEntry) : '官方 zip 尚未镜像') + '<br>' + (lut.zip ? '本地文件：' + esc(lut.zip) + ' · ' + esc(C.formatBytes(lut.zipBytes)) : '') + '</p>' +
-      (lut.zip ? '<h3 style="margin-top:16px">下载线路</h3><p>下载按钮会自动切换线路。如果一直失败，可直接尝试：' + manualDownloadLinks(lut) + '<br>微信等内置浏览器无法下载时，请点右上角「…」→「在浏览器打开」。</p>' : '') +
+      (lut.zip ? '<h3 style="margin-top:16px">下载线路</h3><p>下载按钮会自动并发测速切换线路。如果一直失败，可直接尝试：' + manualDownloadLinks(lut) + '<br>微信等内置浏览器无法下载时，请点右上角「…」→「在浏览器打开」。</p>' : '') +
       '</div>' +
       '</div></div>' +
       '<div class="detail-meta">' +
@@ -1050,7 +1431,10 @@
       (related.length
         ? '<section class="related"><div class="section-head reveal"><div class="section-head__copy"><span class="eyebrow"><span class="dot"></span>继续看</span><h2>相似的颜色。</h2></div><a class="section-head__link" href="#/luts?style=' + encodeURIComponent(lut.styleCode) + '">更多同格调 <span class="arrow">→</span></a></div>' + cardGrid(related, {}) + '</section>'
         : '') +
-      '<div class="detail-sticky">' + downloadButton(lut) + '<a class="btn btn--ghost" href="' + styleHref(lut.styleCode) + '">同格调</a></div>' +
+      '<div class="detail-sticky">' + downloadButton(lut) +
+      '<button class="btn btn--ghost' + (fav ? ' is-active' : '') + '" type="button" data-toggle-fav="' + attr(lut.code) + '" aria-pressed="' + fav + '">' + (fav ? '♥ 已收藏' : '♡ 收藏') + '</button>' +
+      '<button class="btn btn--ghost' + (cmp ? ' is-active' : '') + '" type="button" data-toggle-compare="' + attr(lut.code) + '" aria-pressed="' + cmp + '">' + (cmp ? '✓ 已在对比' : '+ 对比') + '</button>' +
+      '</div>' +
       '</section>'
     );
   }
@@ -1163,7 +1547,7 @@
     return (
       '<a class="country-card reveal" href="' + countryHref(country.code) + '" style="--reveal-delay:' + Math.min(index, 8) * 30 + 'ms">' +
       '<span class="country-card__media">' +
-      (cover ? lutImage(cover, 'after', '', { alt: country.name + ' 样张' }) : '<span class="media-placeholder">' + esc(country.name) + '</span>') +
+      (cover ? cardImage(cover, '', { alt: country.name + ' 样张' }) : '<span class="media-placeholder">' + esc(country.name) + '</span>') +
       '</span><div class="country-card__body"><span class="country-card__flag">' + esc(country.code) + '</span>' +
       '<h3>' + esc(country.name) + '</h3><p>' + country.creatorCount + ' 位创作者</p>' +
       '<span class="country-card__count">' + country.count + ' 款 →</span></div></a>'
@@ -1399,6 +1783,185 @@
     );
   }
 
+  /* ---------- Favorites & Notes ---------- */
+
+  function favoritesView() {
+    pageTitle('我的收藏');
+    var codes = Array.from(favoriteCodesSet());
+    var allFavLuts = codes.map(function (code) { return LUT_BY_CODE.get(code); }).filter(Boolean);
+    var withNotesCount = allFavLuts.filter(function (lut) { return getNote(lut.code).trim().length > 0; }).length;
+    var filtered = favPageState.q ? C.searchLuts(allFavLuts, favPageState.q) : allFavLuts.slice();
+    if (favPageState.sort === 'saved-desc') {
+      filtered.sort(function (a, b) {
+        var sa = (favoritesMap[a.code] && favoritesMap[a.code].savedAt) || '';
+        var sb = (favoritesMap[b.code] && favoritesMap[b.code].savedAt) || '';
+        return sb.localeCompare(sa);
+      });
+    } else {
+      filtered = C.sortLuts(filtered, favPageState.sort);
+    }
+
+    return (
+      '<section class="page">' +
+      '<div class="page-head reveal"><span class="eyebrow"><span class="dot"></span>个人收藏夹</span>' +
+      '<h1>留给下一次拍摄的<br><em>常用色彩</em>。</h1>' +
+      '<p class="lede">收藏与个人备注保存在当前浏览器本地。你可以随时导出 JSON 备份，方便在手机和电脑之间同步。</p></div>' +
+      '<div class="stat-strip reveal">' +
+      '<div class="stat-strip__item"><strong>' + allFavLuts.length + '</strong><span>已收藏 LUT</span></div>' +
+      '<div class="stat-strip__item"><strong>' + withNotesCount + '</strong><span>条个人备注</span></div>' +
+      '<div class="stat-strip__item"><strong>' + compareList.length + '/' + MAX_COMPARE + '</strong><span>正在对比</span></div>' +
+      '</div>' +
+      '<div class="fav-toolbar">' +
+      '<div class="browse-search fav-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m16.5 16.5 4 4"></path></svg>' +
+      '<input id="fav-search" type="search" placeholder="在收藏中搜索标题、作者、备注…" value="' + attr(favPageState.q) + '" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="fav-actions">' +
+      '<button class="btn btn--small btn--ghost" type="button" data-export-favs>导出收藏 JSON</button>' +
+      '<label class="btn btn--small btn--ghost fav-import-btn">导入备份<input id="fav-import-input" type="file" accept="application/json,.json" hidden></label>' +
+      '</div></div>' +
+      (filtered.length
+        ? cardGrid(filtered, { eager: true })
+        : emptyState(
+            allFavLuts.length ? '收藏里没有匹配的结果' : '还没有收藏任何 LUT',
+            allFavLuts.length ? '试试换个关键词。' : '在任意卡片或详情页点击右上角「♡」，就能把喜欢的色彩收进这里。'
+          )) +
+      '</section>'
+    );
+  }
+
+  /* ---------- Multi-LUT Side-by-Side Compare ---------- */
+
+  function renderCompareCanvases() {
+    if (comparePageState.mode !== 'photo' || !sessionPhoto || !E) return;
+    compareList.forEach(function (code) {
+      var lut = LUT_BY_CODE.get(code);
+      var canvas = document.querySelector('[data-compare-canvas="' + code + '"]');
+      if (!lut || !lut.zip || !canvas) return;
+      E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0).then(
+        function (lut3d) {
+          var c = document.querySelector('[data-compare-canvas="' + code + '"]');
+          if (!c) return;
+          E.applyLutToCanvas(sessionPhoto.img, lut3d, c, { intensity: comparePageState.intensity, maxEdge: 960 });
+        },
+        function () { /* silent per-slot fallback */ }
+      );
+    });
+  }
+
+  function comparePickerMarkup() {
+    if (!comparePageState.pickerOpen) return '';
+    var q = comparePageState.pickerQuery.trim();
+    var pool = q ? C.searchLuts(LUTS, q) : C.sortLuts(LUTS, 'downloads-desc');
+    var list = pool.slice(0, 12);
+    return (
+      '<div class="compare-picker">' +
+      '<div class="compare-picker__head">' +
+      '<input id="compare-picker-input" type="search" placeholder="输入名称、作者、格调或场景搜索添加…" value="' + attr(comparePageState.pickerQuery) + '" autocomplete="off">' +
+      '<button class="btn btn--small btn--ghost" type="button" data-toggle-picker>收起</button>' +
+      '</div>' +
+      '<div class="compare-picker__list">' +
+      list.map(function (lut) {
+        var added = isCompared(lut.code);
+        return (
+          '<button class="compare-picker__item' + (added ? ' is-added' : '') + '" type="button" data-toggle-compare="' + attr(lut.code) + '">' +
+          '<span class="compare-picker__thumb">' + cardImage(lut, '', { alt: lut.title }) + '</span>' +
+          '<span class="compare-picker__info"><strong>' + esc(lut.title) + '</strong><em>' + esc(lut.creatorName) + ' · ' + esc(styleLabel(lut.styleCode)) + '</em></span>' +
+          '<span class="compare-picker__tag">' + (added ? '已加入' : '+ 添加') + '</span>' +
+          '</button>'
+        );
+      }).join('') +
+      '</div></div>'
+    );
+  }
+
+  function compareView() {
+    pageTitle('同屏对比');
+    var items = compareList.map(function (code) { return LUT_BY_CODE.get(code); }).filter(Boolean);
+    var mode = comparePageState.mode;
+    var hasPhoto = !!sessionPhoto;
+
+    return (
+      '<section class="page">' +
+      '<div class="page-head reveal"><span class="eyebrow"><span class="dot"></span>同屏对比工作台</span>' +
+      '<h1>把候选色彩<br><em>放在一起看</em>。</h1>' +
+      '<p class="lede">最多支持 4 款 LUT 同屏横向对比。可以切换成「用同一张我的照片对比」，直接看哪一款最适合你的片子。</p></div>' +
+      '<div class="compare-toolbar">' +
+      '<div class="preview-tabs" role="tablist">' +
+      '<button class="preview-tab' + (mode === 'official' ? ' is-active' : '') + '" type="button" data-compare-mode="official">官方样张</button>' +
+      '<button class="preview-tab' + (mode === 'photo' ? ' is-active' : '') + '" type="button" data-compare-mode="photo">用我的照片对比' + (hasPhoto ? ' · ' + esc(sessionPhoto.name.slice(0, 12)) : '') + '</button>' +
+      '</div>' +
+      '<div class="compare-toolbar__right">' +
+      (mode === 'photo'
+        ? '<button class="btn btn--small btn--ghost" type="button" data-pick-photo="compare">' + (hasPhoto ? '换一张照片' : '选择照片') + '</button>'
+        : '<button class="btn btn--small btn--ghost' + (comparePageState.showBefore ? ' is-active' : '') + '" type="button" data-compare-before>' + (comparePageState.showBefore ? '看 LUT 效果' : '看官方原图') + '</button>') +
+      '<button class="btn btn--small btn--ghost" type="button" data-toggle-picker>' + (comparePageState.pickerOpen ? '收起选色列表' : '+ 添加 / 更换 LUT') + '</button>' +
+      (items.length ? '<button class="btn btn--small btn--ghost" type="button" data-clear-compare>清空</button>' : '') +
+      '</div></div>' +
+      (mode === 'photo' && hasPhoto
+        ? '<div class="photo-controls photo-controls--compare">' +
+          '<label class="intensity-slider"><span>统一强度</span><input type="range" min="0" max="100" value="' + Math.round(comparePageState.intensity * 100) + '" data-compare-intensity><strong id="compare-intensity-val">' + Math.round(comparePageState.intensity * 100) + '%</strong></label>' +
+          '<button class="btn btn--small btn--ghost" type="button" data-hold-original>按住看原图</button>' +
+          '</div>'
+        : '') +
+      comparePickerMarkup() +
+      (items.length === 0
+        ? '<div class="empty-state reveal"><h3>对比栏还是空的</h3><p>在任意卡片或详情页点「+ 对比」，或点上方「+ 添加 / 更换 LUT」挑 2–4 款放进来。</p>' +
+          '<div class="compare-empty-actions">' +
+          '<button class="btn btn--primary" type="button" data-toggle-picker>挑选 LUT 加入对比</button>' +
+          '<button class="btn btn--ghost" type="button" data-fill-popular-compare>一键填入 3 款热门 LUT</button>' +
+          '</div></div>'
+        : '<div class="compare-board compare-cols--' + Math.max(2, items.length) + '">' +
+          items.map(function (lut) {
+            var fav = isFavorite(lut.code);
+            var note = getNote(lut.code).trim();
+            var mediaHtml = '';
+            if (mode === 'photo') {
+              if (!hasPhoto) {
+                mediaHtml = '<div class="compare-slot__empty"><button class="btn btn--small btn--primary" type="button" data-pick-photo="compare">上传我的照片</button></div>';
+              } else {
+                mediaHtml =
+                  '<div class="compare-slot__photo">' +
+                  '<canvas class="compare-slot__canvas" data-compare-canvas="' + attr(lut.code) + '"></canvas>' +
+                  '<img class="compare-slot__orig is-loaded" src="' + attr(sessionPhoto.url) + '" alt="原图" hidden>' +
+                  '</div>';
+              }
+            } else {
+              mediaHtml = '<a class="compare-slot__img" href="' + lutHref(lut.code) + '">' +
+                lutImage(lut, comparePageState.showBefore ? 'before' : 'after', '', { eager: true }) +
+                '</a>';
+            }
+            return (
+              '<article class="compare-slot" data-code="' + attr(lut.code) + '">' +
+              '<div class="compare-slot__media">' + mediaHtml +
+              '<button class="compare-slot__remove" type="button" data-toggle-compare="' + attr(lut.code) + '" aria-label="移除">×</button>' +
+              '</div>' +
+              '<div class="compare-slot__body">' +
+              '<div class="compare-slot__head"><h3><a href="' + lutHref(lut.code) + '">' + esc(lut.title) + '</a></h3>' +
+              '<button class="card-pill card-pill--fav' + (fav ? ' is-active' : '') + '" type="button" data-toggle-fav="' + attr(lut.code) + '" aria-label="收藏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7-4.5-9-8.8C1.4 8.3 3.4 4.5 7 4.5c2 0 3.7 1.1 5 2.7 1.3-1.6 3-2.7 5-2.7 3.6 0 5.6 3.8 4 7.2-2 4.3-9 8.8-9 8.8Z"></path></svg></button>' +
+              '</div>' +
+              '<p class="compare-slot__meta">' + esc(lut.creatorName) + ' · ' + esc(styleLabel(lut.styleCode)) + '</p>' +
+              (note ? '<p class="compare-slot__note">✎ ' + esc(note) + '</p>' : '') +
+              '<div class="compare-slot__actions">' +
+              (mode === 'photo' && hasPhoto ? '<button class="btn btn--small btn--ghost" type="button" data-export-compare="' + attr(lut.code) + '">保存样图</button>' : '') +
+              downloadButton(lut, 'btn--small') +
+              '</div></div></article>'
+            );
+          }).join('') +
+          '</div>' +
+          '<div class="compare-table-wrap"><table class="compare-table"><thead><tr><th>参数</th>' +
+          items.map(function (lut) { return '<th>' + esc(lut.title) + '</th>'; }).join('') +
+          '</tr></thead><tbody>' +
+          '<tr><td>格调</td>' + items.map(function (l) { return '<td>' + esc(styleLabel(l.styleCode)) + '</td>'; }).join('') + '</tr>' +
+          '<tr><td>题材</td>' + items.map(function (l) { return '<td>' + esc(l.genreName || (l.genreCode === 'movie' ? '电影' : '照片')) + '</td>'; }).join('') + '</tr>' +
+          '<tr><td>作者</td>' + items.map(function (l) { return '<td>' + esc(l.creatorName) + '</td>'; }).join('') + '</tr>' +
+          '<tr><td>国家</td>' + items.map(function (l) { return '<td>' + esc(countryOf(l.countryCode).name) + '</td>'; }).join('') + '</tr>' +
+          '<tr><td>场景</td>' + items.map(function (l) { return '<td>' + esc((l.sceneIds || []).slice(0, 3).map(function (id) { return sceneOf(id).name; }).join(' · ')) + '</td>'; }).join('') + '</tr>' +
+          '<tr><td>下载量</td>' + items.map(function (l) { return '<td>' + esc(C.formatNumber(l.downloads)) + '</td>'; }).join('') + '</tr>' +
+          '<tr><td>收录日期</td>' + items.map(function (l) { return '<td>' + esc(C.formatDate(l.releasedAt)) + '</td>'; }).join('') + '</tr>' +
+          '</tbody></table></div>') +
+      '</section>'
+    );
+  }
+
   /* ---------- Not found ---------- */
 
   function notFoundView(title, description) {
@@ -1445,6 +2008,7 @@
       browseView(route);
       updateNav('luts');
       closeMenu();
+      renderCompareDock();
       return;
     } else if (top === 'lut') {
       html = detailView(route.segments[1]);
@@ -1461,6 +2025,10 @@
       html = timelineView(route);
     } else if (top === 'scenes') {
       html = scenesView();
+    } else if (top === 'favorites') {
+      html = favoritesView();
+    } else if (top === 'compare') {
+      html = compareView();
     } else if (top === 'about') {
       html = aboutView();
     } else {
@@ -1471,7 +2039,16 @@
     updateNav(top);
     closeMenu();
     initReveal();
-    if (top === 'lut') initCompare();
+    renderCompareDock();
+    if (top === 'lut') {
+      initCompare();
+      if (detailPreviewMode === 'photo' && sessionPhoto) {
+        renderDetailPhotoCanvas(route.segments[1]);
+      }
+    }
+    if (top === 'compare' && comparePageState.mode === 'photo' && sessionPhoto) {
+      renderCompareCanvases();
+    }
     window.scrollTo(0, 0);
   }
 
@@ -1539,6 +2116,37 @@
     if (button) button.setAttribute('aria-expanded', String(open));
   }
 
+  function handleExportGradedPhoto(code, intensity) {
+    if (!sessionPhoto || !E) return;
+    var lut = LUT_BY_CODE.get(code);
+    if (!lut || !lut.zip) return;
+    toast('正在生成高分辨率调色样图…', 4000);
+    E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0)
+      .then(function (lut3d) { return E.exportGradedBlob(sessionPhoto.img, lut3d, intensity, 0.92); })
+      .then(function (blob) {
+        var basePhoto = (sessionPhoto.name || 'photo').replace(/\.[^.]+$/, '');
+        var cleanLut = (lut.title || lut.code).replace(/[\\/:*?"<>|]+/g, ' ').trim();
+        var outName = basePhoto + '_' + cleanLut + '.jpg';
+        var res = E.triggerBlobDownload(blob, outName);
+        toast(res.ok ? '已保存调色样图：' + outName : '保存被浏览器拦截，请重试', 3200);
+      })
+      .catch(function (err) {
+        toast((err && err.message) || '导出失败', 3600);
+      });
+  }
+
+  function handleExportFavorites() {
+    var payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      favorites: favoritesMap,
+      compare: compareList,
+    };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    if (E) E.triggerBlobDownload(blob, 'lumix-lab-favorites.json');
+    toast('已导出收藏与备注备份');
+  }
+
   document.addEventListener('click', function (event) {
     var target = event.target;
 
@@ -1548,6 +2156,126 @@
       if (!window.fetch || !window.URL || !URL.createObjectURL || !window.FileReader) return;
       event.preventDefault();
       startDownload(downloadTrigger);
+      return;
+    }
+
+    var cubeTrigger = target.closest('[data-download-cube]');
+    if (cubeTrigger) {
+      event.preventDefault();
+      startCubeDownload(cubeTrigger);
+      return;
+    }
+
+    if (target.closest('[data-toggle-theme]')) {
+      setTheme(getTheme() === 'light' ? 'dark' : 'light');
+      return;
+    }
+
+    var favBtn = target.closest('[data-toggle-fav]');
+    if (favBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleFavorite(favBtn.getAttribute('data-toggle-fav'));
+      return;
+    }
+
+    var cmpBtn = target.closest('[data-toggle-compare]');
+    if (cmpBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleCompare(cmpBtn.getAttribute('data-toggle-compare'));
+      return;
+    }
+
+    if (target.closest('[data-clear-compare]')) { clearCompare(); return; }
+
+    if (target.closest('[data-quick-fav]')) {
+      if (!browse) return;
+      browse.filters.fav = !browse.filters.fav;
+      browse.visible = PAGE_SIZE;
+      syncBrowse();
+      return;
+    }
+
+    var quickFacet = target.closest('[data-quick-facet]');
+    if (quickFacet && browse) {
+      var facet = quickFacet.getAttribute('data-quick-facet');
+      var val = quickFacet.getAttribute('data-quick-value');
+      var active = (browse.filters[facet] || []).indexOf(val) >= 0;
+      toggleFacet(facet, val, !active);
+      return;
+    }
+
+    var detailModeBtn = target.closest('[data-detail-mode]');
+    if (detailModeBtn) {
+      var nextMode = detailModeBtn.getAttribute('data-detail-mode');
+      var code = detailModeBtn.getAttribute('data-code');
+      detailPreviewMode = nextMode;
+      var lut = LUT_BY_CODE.get(code);
+      var stage = document.getElementById('detail-compare-stage');
+      document.querySelectorAll('[data-detail-mode]').forEach(function (b) {
+        var on = b.getAttribute('data-detail-mode') === nextMode;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', String(on));
+      });
+      if (stage && lut) {
+        stage.innerHTML = nextMode === 'photo' ? photoCompareMarkup(lut) : compareMarkup(lut);
+        initCompare();
+        if (nextMode === 'photo' && sessionPhoto) renderDetailPhotoCanvas(code);
+      }
+      return;
+    }
+
+    var pickPhotoBtn = target.closest('[data-pick-photo]');
+    if (pickPhotoBtn && photoUploadInput) {
+      pendingPhotoAction = pickPhotoBtn.getAttribute('data-pick-photo') || 'detail';
+      photoUploadInput.value = '';
+      photoUploadInput.click();
+      return;
+    }
+
+    var exportPhotoBtn = target.closest('[data-export-photo]');
+    if (exportPhotoBtn) {
+      handleExportGradedPhoto(exportPhotoBtn.getAttribute('data-export-photo'), detailIntensity);
+      return;
+    }
+
+    var exportCompareBtn = target.closest('[data-export-compare]');
+    if (exportCompareBtn) {
+      handleExportGradedPhoto(exportCompareBtn.getAttribute('data-export-compare'), comparePageState.intensity);
+      return;
+    }
+
+    var compareModeBtn = target.closest('[data-compare-mode]');
+    if (compareModeBtn) {
+      comparePageState.mode = compareModeBtn.getAttribute('data-compare-mode') || 'official';
+      render();
+      return;
+    }
+
+    if (target.closest('[data-compare-before]')) {
+      comparePageState.showBefore = !comparePageState.showBefore;
+      render();
+      return;
+    }
+
+    if (target.closest('[data-toggle-picker]')) {
+      comparePageState.pickerOpen = !comparePageState.pickerOpen;
+      render();
+      return;
+    }
+
+    if (target.closest('[data-fill-popular-compare]')) {
+      var pops = C.sortLuts(LUTS, 'downloads-desc').slice(0, 3).map(function (l) { return l.code; });
+      compareList = pops;
+      writeStorage(CMP_KEY, compareList);
+      updateNavBadges();
+      render();
+      return;
+    }
+
+    if (target.closest('[data-export-favs]')) {
+      handleExportFavorites();
       return;
     }
 
@@ -1631,6 +2359,61 @@
     if (event.target.id === 'sort-select' && browse) {
       browse.filters.sort = event.target.value;
       syncBrowse();
+      return;
+    }
+    if (event.target.id === 'photo-upload-input') {
+      var file = event.target.files && event.target.files[0];
+      if (!file) return;
+      var nextUrl = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        if (sessionPhoto && sessionPhoto.url) URL.revokeObjectURL(sessionPhoto.url);
+        sessionPhoto = { url: nextUrl, name: file.name, width: img.naturalWidth, height: img.naturalHeight, img: img };
+        if (pendingPhotoAction === 'compare') {
+          comparePageState.mode = 'photo';
+          render();
+        } else if (currentRoute && currentRoute.segments[0] === 'lut') {
+          detailPreviewMode = 'photo';
+          render();
+        }
+        toast('已载入照片：' + file.name);
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(nextUrl);
+        toast('无法读取这张图片，请换一张 JPG/PNG 重试');
+      };
+      img.src = nextUrl;
+      return;
+    }
+    if (event.target.id === 'fav-import-input') {
+      var jsonFile = event.target.files && event.target.files[0];
+      if (!jsonFile) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        try {
+          var parsed = JSON.parse(String(reader.result || '{}'));
+          var incoming = parsed.favorites || parsed;
+          if (!incoming || typeof incoming !== 'object') throw new Error('格式无效');
+          var importedCount = 0;
+          Object.keys(incoming).forEach(function (code) {
+            if (!LUT_BY_CODE.has(code)) return;
+            var item = incoming[code];
+            if (!item || typeof item !== 'object') return;
+            favoritesMap[code] = {
+              savedAt: item.savedAt || (favoritesMap[code] && favoritesMap[code].savedAt) || new Date().toISOString(),
+              note: typeof item.note === 'string' ? item.note : ((favoritesMap[code] && favoritesMap[code].note) || ''),
+            };
+            importedCount += 1;
+          });
+          writeStorage(FAV_KEY, favoritesMap);
+          updateNavBadges();
+          render();
+          toast('成功导入 ' + importedCount + ' 条收藏/备注');
+        } catch (e) {
+          toast('导入失败：JSON 文件格式不正确');
+        }
+      };
+      reader.readAsText(jsonFile);
     }
   });
 
@@ -1642,13 +2425,71 @@
         browse.visible = PAGE_SIZE;
         syncBrowse();
       }, 220);
+      return;
     }
     if (event.target.id === 'global-search') {
       clearTimeout(searchSuggestionTimer);
       var value = event.target.value;
       searchSuggestionTimer = setTimeout(function () { renderSearchResults(value); }, 100);
+      return;
+    }
+    if (event.target.id === 'fav-search') {
+      favPageState.q = event.target.value.trim();
+      render();
+      var fInput = document.getElementById('fav-search');
+      if (fInput) { fInput.focus(); fInput.setSelectionRange(fInput.value.length, fInput.value.length); }
+      return;
+    }
+    if (event.target.id === 'compare-picker-input') {
+      comparePageState.pickerQuery = event.target.value;
+      render();
+      var pInput = document.getElementById('compare-picker-input');
+      if (pInput) { pInput.focus(); pInput.setSelectionRange(pInput.value.length, pInput.value.length); }
+      return;
+    }
+    if (event.target.hasAttribute('data-note-input')) {
+      var noteCode = event.target.getAttribute('data-note-input');
+      var noteVal = event.target.value;
+      var statusEl = document.getElementById('note-status');
+      if (statusEl) statusEl.textContent = '保存中…';
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(function () {
+        setNote(noteCode, noteVal);
+        var st = document.getElementById('note-status');
+        if (st) st.textContent = noteVal.trim() ? '已保存' : '自动保存到本机';
+      }, 300);
+      return;
+    }
+    if (event.target.hasAttribute('data-detail-intensity')) {
+      var dCode = event.target.getAttribute('data-detail-intensity');
+      detailIntensity = Number(event.target.value) / 100;
+      var valEl = document.getElementById('detail-intensity-val');
+      if (valEl) valEl.textContent = Math.round(detailIntensity * 100) + '%';
+      renderDetailPhotoCanvas(dCode);
+      return;
+    }
+    if (event.target.hasAttribute('data-compare-intensity')) {
+      comparePageState.intensity = Number(event.target.value) / 100;
+      var cValEl = document.getElementById('compare-intensity-val');
+      if (cValEl) cValEl.textContent = Math.round(comparePageState.intensity * 100) + '%';
+      renderCompareCanvases();
     }
   });
+
+  function setHoldOriginal(active) {
+    document.querySelectorAll('.compare-slot__photo').forEach(function (wrap) {
+      var orig = wrap.querySelector('.compare-slot__orig');
+      var canvas = wrap.querySelector('.compare-slot__canvas');
+      if (orig) orig.hidden = !active;
+      if (canvas) canvas.hidden = active;
+    });
+  }
+
+  document.addEventListener('pointerdown', function (event) {
+    if (event.target.closest('[data-hold-original]')) setHoldOriginal(true);
+  });
+  document.addEventListener('pointerup', function () { setHoldOriginal(false); });
+  document.addEventListener('pointercancel', function () { setHoldOriginal(false); });
 
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {

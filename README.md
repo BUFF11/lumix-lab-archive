@@ -4,7 +4,14 @@
 
 当前快照：**210 款 LUT · 57 位创作者 · 12 个国家/地区 · 14 种照片/视频格调 · 18 类场景**。日期范围 2024-02-21 至 2026-11-20，另有 4 款文件时间缺失。
 
-## 打开
+## 公网访问
+
+本项目已同时部署到两个云端入口（无需一直开着电脑，推送 `main` 分支后自动同步）：
+
+- **国内免代理直连（推荐）**：`https://buff11.github.io/lumix-lab-archive/`（GitHub Pages + Gcore CDN 加速）
+- **代理备用入口**：`https://lumix-lab-archive.2381995220.workers.dev/`（Cloudflare Workers，国内直连 `workers.dev` 需代理）
+
+## 本地打开
 
 最简单的方式是直接双击 `index.html`。页面是纯静态的，数据与图片都在本地，`file://` 下也能正常浏览和下载。
 
@@ -22,15 +29,18 @@ python scripts/serve.py 8080
 
 - `#/luts` 全部 LUT
 - `#/luts?style=PORT&country=JPN` 组合筛选
-- `#/lut/lut_0205` 详情与前后对比
+- `#/lut/lut_0205` 详情、前后对比、上传照片实时试色、个人备注、`.zip` / `.cube` 下载
 - `#/styles`、`#/countries`、`#/timeline`、`#/scenes`
+- `#/favorites` 我的收藏与备注（支持 JSON 导出/导入）
+- `#/compare` 多款 LUT 同屏对比工作台（最多 4 款，支持官方样张或同一张自己的照片）
 
 ## 目录
 
 ```text
 index.html                 页面壳
-assets/css/style.css       视觉样式
+assets/css/style.css       视觉样式（支持深色暗房 / 浅色画册切换）
 assets/js/core.js          搜索/筛选/排序等纯函数
+assets/js/lut-engine.js    多线路竞速下载、ZIP 提取 .cube、3D LUT 实时渲染
 assets/js/app.js           路由与页面渲染
 assets/js/data/luts.js     构建产物（window.LUT_DATA）
 assets/luts/<code>/        每款 LUT 的 after.jpg / before.jpg / thumb.jpg
@@ -42,6 +52,7 @@ data/scene-report.md       场景归类报告
 scripts/build-data.mjs     数据构建
 scripts/validate-data.mjs  交付前校验
 scripts/test-core.mjs      纯函数测试
+scripts/test-engine.mjs    LUT 引擎与线路测试
 ```
 
 ## 重新构建

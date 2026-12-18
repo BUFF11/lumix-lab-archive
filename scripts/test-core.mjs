@@ -82,6 +82,8 @@ assert.equal(C.filterLuts(luts, { scene: ['night'] }).length, 1);
 assert.equal(C.filterLuts(luts, { style: ['STD'], country: ['JPN'] }).length, 0);
 assert.equal(C.filterLuts(luts, { genre: 'movie' }).length, 1);
 assert.equal(C.filterLuts(luts, { q: '人像' }).length, 2);
+assert.equal(C.filterLuts(luts, { fav: true }, new Set(['lut_0002'])).length, 1);
+assert.equal(C.filterLuts(luts, { fav: true }, new Set(['lut_0002']))[0].code, 'lut_0002');
 
 assert.equal(C.sortLuts(luts, 'released-desc')[0].code, 'lut_0001');
 assert.equal(C.sortLuts(luts, 'released-asc')[0].code, 'lut_0002');
@@ -92,11 +94,12 @@ const counts = C.facetCounts(luts, { country: ['CHN'] }, 'style');
 assert.equal(counts.STD, 1);
 assert.equal(counts.VLOG, undefined);
 
-const query = C.parseQuery('q=night&style=VLOG,STD&scene=night&sort=downloads-desc');
+const query = C.parseQuery('q=night&style=VLOG,STD&scene=night&fav=1&sort=downloads-desc');
 assert.equal(query.q, 'night');
 assert.equal(query.style.join(','), 'VLOG,STD');
+assert.equal(query.fav, true);
 assert.equal(query.sort, 'downloads-desc');
-assert.equal(C.buildQuery(query), '?q=night&style=STD%2CVLOG&scene=night&sort=downloads-desc');
+assert.equal(C.buildQuery(query), '?q=night&style=STD%2CVLOG&scene=night&fav=1&sort=downloads-desc');
 assert.equal(C.parseQuery(C.buildQuery(query)).q, 'night');
 
 const related = C.relatedLuts(luts, luts[0], 2);

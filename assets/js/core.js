@@ -64,9 +64,18 @@
     return scored.map(function (entry) { return entry.lut; });
   }
 
-  function matchesFilters(lut, filters, exclude) {
+  function hasFavorite(favoriteSet, code) {
+    if (!favoriteSet) return false;
+    if (typeof favoriteSet.has === 'function') return favoriteSet.has(code);
+    if (Array.isArray(favoriteSet)) return favoriteSet.indexOf(code) >= 0;
+    return !!favoriteSet[code];
+  }
+
+  function matchesFilters(lut, filters, exclude, favoriteSet) {
     if (!filters) return true;
     var skip = exclude || '';
+    var favs = favoriteSet || filters.favoriteCodes;
+    if (skip !== 'fav' && filters.fav && !hasFavorite(favs, lut.code)) return false;
     if (skip !== 'genre' && filters.genre && lut.genreCode !== filters.genre) return false;
     if (skip !== 'style' && Array.isArray(filters.style) && filters.style.length && filters.style.indexOf(lut.styleCode) < 0) return false;
     if (skip !== 'country' && Array.isArray(filters.country) && filters.country.length && filters.country.indexOf(lut.countryCode) < 0) return false;
@@ -91,9 +100,9 @@
     return true;
   }
 
-  function filterLuts(luts, filters) {
+  function filterLuts(luts, filters, favoriteSet) {
     if (!filters) return luts.slice();
-    return luts.filter(function (lut) { return matchesFilters(lut, filters); });
+    return luts.filter(function (lut) { return matchesFilters(lut, filters, '', favoriteSet); });
   }
 
   function compareDatesDesc(a, b) {
@@ -134,9 +143,9 @@
     });
   }
 
-  function facetCounts(luts, filters, facet) {
+  function facetCounts(luts, filters, facet, favoriteSet) {
     var counts = Object.create(null);
-    var subset = luts.filter(function (lut) { return matchesFilters(lut, filters, facet); });
+    var subset = luts.filter(function (lut) { return matchesFilters(lut, filters, facet, favoriteSet); });
     for (var i = 0; i < subset.length; i += 1) {
       var lut = subset[i];
       if (facet === 'genre') {
@@ -172,6 +181,7 @@
       country: listParam(params, 'country'),
       scene: listParam(params, 'scene'),
       creator: params.get('creator') || '',
+      fav: params.get('fav') === '1',
       sort: sort,
     };
   }
@@ -185,6 +195,7 @@
       if (values.length) params.set(key, values.slice().sort().join(','));
     });
     if (state.creator) params.set('creator', state.creator);
+    if (state.fav) params.set('fav', '1');
     if (state.sort && state.sort !== DEFAULT_SORT) params.set('sort', state.sort);
     var query = params.toString();
     return query ? '?' + query : '';
