@@ -1368,7 +1368,7 @@
       lutImage(lut, 'before', 'compare__img compare__before', { eager: true, alt: lut.title + ' 原图' }) +
       '<div class="compare__divider"></div>' +
       '<button class="compare__handle" id="compare-handle" type="button" role="slider" aria-label="对比原图与 LUT 效果" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span></span></button>' +
-      '<div class="compare__labels"><span>LUT 效果</span><span>原图</span></div>' +
+      '<div class="compare__labels"><span>原图</span><span>LUT 效果</span></div>' +
       '<button class="compare__full" type="button" data-fullscreen aria-label="全屏查看对比"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M8 21H3v-5m13 5h5v-5"></path></svg></button>' +
       '</div>' +
       '<div class="compare__hint">拖动滑块对比 · 键盘 ← → 微调</div>'
@@ -1421,7 +1421,7 @@
       '<img class="compare__img compare__before is-loaded" src="' + attr(sessionPhoto.url) + '" alt="原图">' +
       '<div class="compare__divider"></div>' +
       '<button class="compare__handle" id="compare-handle" type="button" role="slider" aria-label="对比原图与 LUT 效果" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span></span></button>' +
-      '<div class="compare__labels"><span>' + esc(labelText) + '</span><span>我的原图</span></div>' +
+      '<div class="compare__labels"><span>我的原图</span><span>' + esc(labelText) + '</span></div>' +
       '<button class="compare__full" type="button" data-fullscreen aria-label="全屏查看对比"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M8 21H3v-5m13 5h5v-5"></path></svg></button>' +
       '</div>' +
       '<div class="photo-controls photo-controls--dual">' +
@@ -1452,7 +1452,7 @@
     var lut2 = detailLut2Code && detailLut2Code !== code ? LUT_BY_CODE.get(detailLut2Code) : null;
     var canvas = document.getElementById('detail-lut-canvas');
     if (!lut || !lut.zip || !canvas) return;
-    var labelEl = document.querySelector('#compare .compare__labels span:first-child');
+    var labelEl = document.querySelector('#compare .compare__labels span:last-child');
     if (labelEl) labelEl.textContent = lut2 ? '正在加载双层 LUT…' : '正在加载 LUT…';
 
     var tasks = [E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0)];
@@ -1467,7 +1467,7 @@
         var layers = [{ lut: loaded[0], intensity: detailIntensity }];
         if (loaded[1]) layers.push({ lut: loaded[1], intensity: detailLut2Intensity });
         E.applyLayersToCanvas(sessionPhoto.img, layers, c, { maxEdge: 1280 });
-        var l = document.querySelector('#compare .compare__labels span:first-child');
+        var l = document.querySelector('#compare .compare__labels span:last-child');
         if (l) {
           l.textContent = loaded[1]
             ? 'LUT1 ' + Math.round(detailIntensity * 100) + '% + LUT2 ' + Math.round(detailLut2Intensity * 100) + '%'
