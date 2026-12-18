@@ -27,9 +27,10 @@ python scripts/serve.py 8080
 
 站点路由使用 hash，例如：
 
-- `#/luts` 全部 LUT
+- `#/luts` 全部 LUT（支持关键词、题材、格调、色调、国家、场景与收藏筛选）
 - `#/luts?style=PORT&country=JPN` 组合筛选
-- `#/lut/lut_0205` 详情、前后对比、上传照片实时试色、个人备注、`.zip` / `.cube` 下载
+- `#/match` 以图找色（上传参考图或试预设，从 210 款真实 `.cube` 色彩指纹中推荐最接近的 8 款）
+- `#/lut/lut_0205` 详情、前后对比、上传照片实时试色、**LUT1 + LUT2 双层叠套**、个人备注、`.zip` / `.cube` 下载
 - `#/styles`、`#/countries`、`#/timeline`、`#/scenes`
 - `#/favorites` 我的收藏与备注（支持 JSON 导出/导入）
 - `#/compare` 多款 LUT 同屏对比工作台（最多 4 款，支持官方样张或同一张自己的照片）
@@ -37,22 +38,25 @@ python scripts/serve.py 8080
 ## 目录
 
 ```text
-index.html                 页面壳
-assets/css/style.css       视觉样式（支持深色暗房 / 浅色画册切换）
-assets/js/core.js          搜索/筛选/排序等纯函数
-assets/js/lut-engine.js    多线路竞速下载、ZIP 提取 .cube、3D LUT 实时渲染
-assets/js/app.js           路由与页面渲染
-assets/js/data/luts.js     构建产物（window.LUT_DATA）
-assets/luts/<code>/        每款 LUT 的 after.jpg / before.jpg / thumb.jpg
-assets/creators/<code>/    创作者头像
-downloads/<code>.zip       官方 grid33 下载包
-data/luts.json             同一份数据的 JSON
-data/build-report.json     构建统计
-data/scene-report.md       场景归类报告
-scripts/build-data.mjs     数据构建
-scripts/validate-data.mjs  交付前校验
-scripts/test-core.mjs      纯函数测试
-scripts/test-engine.mjs    LUT 引擎与线路测试
+index.html                         页面壳
+assets/css/style.css               视觉样式（支持深色暗房 / 浅色画册切换）
+assets/js/core.js                  搜索/筛选/排序等纯函数
+assets/js/lut-engine.js            多线路竞速、ZIP 提取 .cube、双 LUT 渲染与以图找色
+assets/js/app.js                   路由与页面渲染
+assets/js/data/luts.js             构建产物（window.LUT_DATA）
+assets/js/data/colors.js           210 款 LUT 色彩指纹（window.LUT_COLORS）
+assets/luts/<code>/                每款 LUT 的 after.jpg / before.jpg / thumb.jpg
+assets/creators/<code>/            创作者头像
+downloads/<code>.zip               官方 grid33 下载包
+data/luts.json                     同一份数据的 JSON
+data/colors.json                   色彩指纹 JSON
+data/build-report.json             构建统计
+data/scene-report.md               场景归类报告
+scripts/build-data.mjs             数据构建
+scripts/build-color-profiles.mjs   从 .cube 生成色彩指纹与色调标签
+scripts/validate-data.mjs          交付前校验
+scripts/test-core.mjs              纯函数测试
+scripts/test-engine.mjs            LUT 引擎、双层叠套与以图找色测试
 ```
 
 ## 重新构建

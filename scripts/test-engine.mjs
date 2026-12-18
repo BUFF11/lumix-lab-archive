@@ -65,4 +65,29 @@ E.applyLutToRgba(srcRgba, dstFull, parsed, 1);
 assert.equal(dstFull[3], 255);
 assert.equal(dstFull[7], 255);
 
+// 4. Dual-LUT stacking
+const dstDualZero2 = new Uint8Array(8);
+E.applyDualLutToRgba(srcRgba, dstDualZero2, parsed, 1, parsed, 0);
+assert.deepEqual(Array.from(dstDualZero2), Array.from(dstFull), 'dual LUT with intensity2=0 should match single LUT');
+
+const dstDualBoth = new Uint8Array(8);
+E.applyDualLutToRgba(srcRgba, dstDualBoth, parsed, 0.7, parsed, 0.4);
+assert.equal(dstDualBoth[3], 255);
+
+// 5. Color-profile matching against generated data/colors.json
+const colors = JSON.parse(await readFile(new URL('../data/colors.json', import.meta.url), 'utf8'));
+const lutsData = JSON.parse(await readFile(new URL('../data/luts.json', import.meta.url), 'utf8'));
+assert.equal(Object.keys(colors.profiles).length, 210);
+
+const monoVec = [0, 0, 0, 0, 0, 0, 0, 0.8, 0.03, 0.45, 1, 0];
+const monoMatches = E.matchLutsByColorVec(monoVec, colors.profiles, lutsData.luts, 8);
+assert.equal(monoMatches.length, 8);
+assert.equal(monoMatches[0].profile.vec[10], 1, 'top match for B&W vector must be monochrome');
+
+const warmVec = [0.03, 0.06, 0.08, 0, 0, 0, 1.0, 0.68, 0.05, 0.48, 0, 0.05];
+const warmMatches = E.matchLutsByColorVec(warmVec, colors.profiles, lutsData.luts, 8);
+assert.equal(warmMatches.length, 8);
+assert.ok(warmMatches[0].score >= warmMatches[7].score, 'matches should be sorted descending by score');
+assert.ok(warmMatches[0].reasons.length >= 1, 'matches should include reasons');
+
 console.log('engine tests passed');

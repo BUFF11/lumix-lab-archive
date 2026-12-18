@@ -2,6 +2,7 @@
   'use strict';
 
   var DATA = window.LUT_DATA;
+  var COLORS = window.LUT_COLORS || null;
   var C = window.LUTCore;
   var E = window.LUTEngine;
   var app = document.getElementById('app');
@@ -12,6 +13,7 @@
   var searchResults = document.getElementById('search-results');
   var compareDock = document.getElementById('compare-dock');
   var photoUploadInput = document.getElementById('photo-upload-input');
+  var matchUploadInput = document.getElementById('match-upload-input');
   var toastEl = document.getElementById('toast');
 
   if (!DATA || !C) {
@@ -22,7 +24,23 @@
     return;
   }
 
-  var LUTS = DATA.luts.slice();
+  var TONE_LIST = (COLORS && COLORS.tones) || [];
+  var TONE_BY_ID = new Map(TONE_LIST.map(function (t) { return [t.id, t]; }));
+  var COLOR_PROFILES = (COLORS && COLORS.profiles) || {};
+
+  var LUTS = DATA.luts.map(function (lut) {
+    var prof = COLOR_PROFILES[lut.code];
+    if (prof) {
+      lut.toneIds = prof.toneIds || [];
+      lut.palette = prof.palette || [];
+      lut.colorVec = prof.vec || null;
+    } else {
+      lut.toneIds = [];
+      lut.palette = [];
+      lut.colorVec = null;
+    }
+    return lut;
+  });
   var LUT_BY_CODE = new Map(LUTS.map(function (lut) { return [lut.code, lut]; }));
   var STYLE_BY_CODE = new Map((DATA.styles || []).map(function (style) { return [style.code, style]; }));
   var COUNTRY_BY_CODE = new Map((DATA.countries || []).map(function (country) { return [country.code, country]; }));
@@ -75,6 +93,17 @@
   var sessionPhoto = null; // { url, name, width, height, img }
   var detailPreviewMode = 'official'; // 'official' | 'photo'
   var detailIntensity = 1;
+  var detailLut2Code = null;
+  var detailLut2Intensity = 0.5;
+  var detailLut2PickerOpen = false;
+  var detailLut2Query = '';
+  var matchState = {
+    url: null,
+    name: '',
+    label: '',
+    analysis: null, // { vec, palette, summary }
+    matches: [],
+  };
   var comparePageState = {
     mode: 'official', // 'official' | 'photo'
     intensity: 1,
@@ -351,6 +380,24 @@
 
   function sceneOf(id) {
     return SCENE_BY_ID.get(id) || { id: id, name: id };
+  }
+
+  function toneOf(id) {
+    return TONE_BY_ID.get(id) || { id: id, name: id };
+  }
+
+  function toneHref(id) {
+    return '#/luts?tone=' + encodeURIComponent(id);
+  }
+
+  function paletteBar(lut) {
+    var colors = lut && lut.palette;
+    if (!colors || !colors.length) return '';
+    return (
+      '<span class="lut-palette" aria-hidden="true">' +
+      colors.map(function (hex) { return '<span style="background:' + attr(hex) + '"></span>'; }).join('') +
+      '</span>'
+    );
   }
 
   function creatorOf(lut) {
@@ -666,6 +713,7 @@
       (lut.officialTop ? '<span class="tag tag--top">官方热门</span>' : '<span></span>') +
       '</div>' +
       (note ? '<span class="lut-card__note-badge">✎ ' + esc(note.slice(0, 14) + (note.length > 14 ? '…' : '')) + '</span>' : '') +
+      paletteBar(lut) +
       '</a>' +
       '<div class="lut-card__quick">' +
       '<button class="card-pill card-pill--fav' + (fav ? ' is-active' : '') + '" type="button" data-toggle-fav="' + attr(lut.code) + '" aria-pressed="' + fav + '" aria-label="' + (fav ? '取消收藏' : '收藏') + '">' +
@@ -914,7 +962,7 @@
       '<span class="eyebrow"><span class="dot"></span>LUMIX Lab · 创作者 LUT 档案</span>' +
       '<h1>把每一种<br><em>色彩</em><br>留在本地。</h1>' +
       '<p class="hero__lede">' + (meta.total || LUTS.length) + ' 款来自 LUMIX Lab 社区的创作者 LUT，连同原图与套用后的样张一起收进这个小小的档案。按格调、国家、时间或场景，找到下一款适合你的色彩。</p>' +
-      '<div class="hero__actions"><a class="btn btn--primary" href="#/luts">浏览全部 ' + (meta.total || LUTS.length) + ' 款 <span class="arrow">→</span></a><a class="btn btn--ghost" href="#/scenes">从场景出发</a><button class="btn btn--ghost" type="button" data-random>随便看看</button></div>' +
+      '<div class="hero__actions"><a class="btn btn--primary" href="#/luts">浏览全部 ' + (meta.total || LUTS.length) + ' 款 <span class="arrow">→</span></a><a class="btn btn--ghost" href="#/match">以图找色</a><a class="btn btn--ghost" href="#/scenes">从场景出发</a><button class="btn btn--ghost" type="button" data-random>随便看看</button></div>' +
       '<div class="hero__stats">' +
       '<div class="hero__stat"><strong>' + (meta.total || LUTS.length) + '</strong><span>LUT</span></div>' +
       '<div class="hero__stat"><strong>' + (meta.creatorCount || (DATA.creators || []).length) + '</strong><span>创作者</span></div>' +
@@ -968,6 +1016,9 @@
       return (DATA.countries || [])
         .filter(function (country) { return country.count > 0; })
         .map(function (country) { return { value: country.code, label: country.code + ' ' + country.name }; });
+    }
+    if (facet === 'tone') {
+      return TONE_LIST.map(function (tone) { return { value: tone.id, label: tone.name }; });
     }
     return SCENE_LIST.map(function (scene) { return { value: scene.id, label: scene.name }; });
   }
@@ -1046,10 +1097,21 @@
       { id: 'sunset', label: '日落' },
       { id: 'mono', label: '黑白' },
     ];
+    var quickTones = [
+      { id: 'warm', label: '暖金' },
+      { id: 'cool', label: '冷青' },
+      { id: 'teal-orange', label: '青橘电影' },
+      { id: 'film-green', label: '胶片绿' },
+      { id: 'fade', label: '柔和褪色' },
+    ];
     return (
       '<div class="quick-strip" aria-label="快捷筛选">' +
       '<button class="quick-pill' + (f.fav ? ' is-active' : '') + '" type="button" data-quick-fav>' +
       '♥ 仅看收藏' + (favCount ? ' <span>' + favCount + '</span>' : '') + '</button>' +
+      quickTones.map(function (t) {
+        var active = (f.tone || []).indexOf(t.id) >= 0;
+        return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="tone" data-quick-value="' + attr(t.id) + '">' + esc(t.label) + '</button>';
+      }).join('') +
       quickStyles.map(function (s) {
         var active = (f.style || []).indexOf(s.code) >= 0;
         return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="style" data-quick-value="' + attr(s.code) + '">' + esc(s.label) + '</button>';
@@ -1067,14 +1129,17 @@
       '<section class="page page--browse">' +
       '<div class="browse-head reveal"><span class="eyebrow"><span class="dot"></span>全部档案</span>' +
       '<h1>找到下一款<br><em>属于你的色彩</em>。</h1>' +
-      '<p class="lede">按关键词、题材、格调、国家或场景筛选。所有筛选都会写进地址栏，方便收藏和分享。</p>' +
-      '<div class="browse-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m16.5 16.5 4 4"></path></svg><input id="browse-search" type="search" placeholder="搜索标题、作者、国家、场景、简介…" value="' + attr(browse.filters.q) + '" autocomplete="off" spellcheck="false" aria-label="搜索 LUT"></div></div>' +
+      '<p class="lede">按关键词、题材、格调、色调、国家或场景筛选。所有筛选都会写进地址栏，方便收藏和分享。</p>' +
+      '<div class="browse-search-row">' +
+      '<div class="browse-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m16.5 16.5 4 4"></path></svg><input id="browse-search" type="search" placeholder="搜索标题、作者、国家、场景、简介…" value="' + attr(browse.filters.q) + '" autocomplete="off" spellcheck="false" aria-label="搜索 LUT"></div>' +
+      '<a class="btn btn--ghost browse-match-btn" href="#/match"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><circle cx="9" cy="10" r="1.5"></circle><path d="m21 15-4.5-4.5L9 18"></path></svg>以图找色</a>' +
+      '</div></div>' +
       '<div id="quick-strip-wrap">' + quickFilterStrip() + '</div>' +
       '<div class="browse-toolbar">' + genreTabs() +
       '<div class="browse-toolbar__right">' + sortSelect() +
       '<button class="mobile-filter" type="button" data-open-filters aria-label="打开筛选">筛选 <span class="arrow">→</span></button></div></div>' +
       '<div class="filter-bar" id="filter-bar">' +
-      facetPanel('style', '格调') + facetPanel('country', '国家') + facetPanel('scene', '场景') +
+      facetPanel('style', '格调') + facetPanel('tone', '色调') + facetPanel('country', '国家') + facetPanel('scene', '场景') +
       '</div>' +
       '<div class="active-filters" id="active-filters"></div>' +
       '<div class="browse-meta"><span id="result-count">共 <strong>0</strong> 款</span><span class="browse-meta__hint">facet 计数会随其他筛选变化</span></div>' +
@@ -1104,7 +1169,7 @@
 
   function updateFacetCounts() {
     var favs = favoriteCodesSet();
-    ['style', 'country', 'scene'].forEach(function (facet) {
+    ['style', 'tone', 'country', 'scene'].forEach(function (facet) {
       var counts = C.facetCounts(LUTS, browse.filters, facet, favs);
       document.querySelectorAll('[data-count-facet="' + facet + '"]').forEach(function (el) {
         var value = el.getAttribute('data-count-value');
@@ -1151,6 +1216,7 @@
     if (f.q) bits.push(chip('q', '搜索：' + f.q, f.q));
     if (f.genre) bits.push(chip('genre', f.genre === 'movie' ? '电影' : '照片', f.genre));
     (f.style || []).forEach(function (code) { bits.push(chip('style', styleLabel(code), code)); });
+    (f.tone || []).forEach(function (id) { bits.push(chip('tone', toneOf(id).name, id)); });
     (f.country || []).forEach(function (code) { var c = countryOf(code); bits.push(chip('country', c.name, code)); });
     (f.scene || []).forEach(function (id) { bits.push(chip('scene', sceneOf(id).name, id)); });
     if (f.creator) {
@@ -1186,7 +1252,7 @@
   function syncBrowse() {
     if (!browse) return;
     var f = browse.filters;
-    ['style', 'country', 'scene'].forEach(function (key) {
+    ['style', 'tone', 'country', 'scene'].forEach(function (key) {
       if (!Array.isArray(f[key])) f[key] = [];
     });
     var filtered = C.filterLuts(LUTS, f, favoriteCodesSet());
@@ -1249,7 +1315,7 @@
   function clearFilters() {
     if (!browse) return;
     var sort = browse.filters.sort;
-    browse.filters = { q: '', genre: '', style: [], country: [], scene: [], creator: '', fav: false, sort: sort };
+    browse.filters = { q: '', genre: '', style: [], tone: [], country: [], scene: [], creator: '', fav: false, sort: sort };
     browse.visible = PAGE_SIZE;
     syncBrowse();
   }
@@ -1308,30 +1374,71 @@
     );
   }
 
+  function lut2PickerMarkup(primaryCode) {
+    if (!detailLut2PickerOpen) return '';
+    var q = detailLut2Query.trim();
+    var pool = q ? C.searchLuts(LUTS, q) : C.sortLuts(LUTS, 'downloads-desc');
+    var list = pool.filter(function (l) { return l.code !== primaryCode; }).slice(0, 12);
+    return (
+      '<div class="lut2-picker">' +
+      '<div class="compare-picker__head">' +
+      '<input id="lut2-picker-input" type="search" placeholder="搜索要叠加的第二款 LUT（如胶片、人像、黑白）…" value="' + attr(detailLut2Query) + '" autocomplete="off">' +
+      '<button class="btn btn--small btn--ghost" type="button" data-toggle-lut2-picker>收起</button>' +
+      '</div>' +
+      '<div class="compare-picker__list">' +
+      list.map(function (l) {
+        var selected = detailLut2Code === l.code;
+        return (
+          '<button class="compare-picker__item' + (selected ? ' is-added' : '') + '" type="button" data-pick-lut2="' + attr(l.code) + '" data-primary-code="' + attr(primaryCode) + '">' +
+          '<span class="compare-picker__thumb">' + cardImage(l, '', { alt: l.title }) + '</span>' +
+          '<span class="compare-picker__info"><strong>' + esc(l.title) + '</strong><em>' + esc(l.creatorName) + ' · ' + esc(styleLabel(l.styleCode)) + '</em></span>' +
+          '<span class="compare-picker__tag">' + (selected ? '当前 LUT2' : '+ 叠加') + '</span>' +
+          '</button>'
+        );
+      }).join('') +
+      '</div></div>'
+    );
+  }
+
   function photoCompareMarkup(lut) {
     if (!sessionPhoto) {
       return (
         '<div class="photo-drop">' +
-        '<p>上传一张自己的 JPG/PNG 照片，直接在浏览器里实时套用 <strong>' + esc(lut.title) + '</strong>，不会上传到任何服务器。</p>' +
+        '<p>上传一张自己的 JPG/PNG 照片，直接在浏览器里实时套用 <strong>' + esc(lut.title) + '</strong>（支持再叠加 LUT2 双层调色），不会上传到任何服务器。</p>' +
         '<button class="btn btn--primary" type="button" data-pick-photo="detail">选择照片开始试色</button>' +
         '</div>'
       );
     }
+    var lut2 = detailLut2Code && detailLut2Code !== lut.code ? LUT_BY_CODE.get(detailLut2Code) : null;
+    var labelText = lut2
+      ? 'LUT1 ' + Math.round(detailIntensity * 100) + '% + LUT2 ' + Math.round(detailLut2Intensity * 100) + '%'
+      : 'LUT 效果 (' + Math.round(detailIntensity * 100) + '%)';
+
     return (
       '<div class="compare compare--photo" id="compare" data-code="' + attr(lut.code) + '" style="--pos:50%">' +
       '<canvas id="detail-lut-canvas" class="compare__img compare__after compare__canvas"></canvas>' +
       '<img class="compare__img compare__before is-loaded" src="' + attr(sessionPhoto.url) + '" alt="原图">' +
       '<div class="compare__divider"></div>' +
       '<button class="compare__handle" id="compare-handle" type="button" role="slider" aria-label="对比原图与 LUT 效果" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span></span></button>' +
-      '<div class="compare__labels"><span>LUT 效果 (' + Math.round(detailIntensity * 100) + '%)</span><span>我的原图</span></div>' +
+      '<div class="compare__labels"><span>' + esc(labelText) + '</span><span>我的原图</span></div>' +
       '<button class="compare__full" type="button" data-fullscreen aria-label="全屏查看对比"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M8 21H3v-5m13 5h5v-5"></path></svg></button>' +
       '</div>' +
-      '<div class="photo-controls">' +
-      '<label class="intensity-slider"><span>强度</span><input type="range" min="0" max="100" value="' + Math.round(detailIntensity * 100) + '" data-detail-intensity="' + attr(lut.code) + '"><strong id="detail-intensity-val">' + Math.round(detailIntensity * 100) + '%</strong></label>' +
+      '<div class="photo-controls photo-controls--dual">' +
+      '<div class="photo-controls__row">' +
+      '<label class="intensity-slider"><span>' + (lut2 ? 'LUT1 强度' : '强度') + '</span><input type="range" min="0" max="100" value="' + Math.round(detailIntensity * 100) + '" data-detail-intensity="' + attr(lut.code) + '"><strong id="detail-intensity-val">' + Math.round(detailIntensity * 100) + '%</strong></label>' +
       '<div class="photo-controls__btns">' +
+      '<button class="btn btn--small btn--ghost" type="button" data-toggle-lut2-picker>' + (lut2 ? '更换 LUT2' : '+ 叠加 LUT2') + '</button>' +
       '<button class="btn btn--small btn--ghost" type="button" data-pick-photo="detail">换一张照片</button>' +
       '<button class="btn btn--small btn--primary" type="button" data-export-photo="' + attr(lut.code) + '">保存调色样图</button>' +
       '</div></div>' +
+      (lut2
+        ? '<div class="photo-controls__row lut2-row">' +
+          '<label class="intensity-slider"><span>LUT2 · ' + esc(lut2.title) + '</span><input type="range" min="0" max="100" value="' + Math.round(detailLut2Intensity * 100) + '" data-lut2-intensity="' + attr(lut.code) + '"><strong id="lut2-intensity-val">' + Math.round(detailLut2Intensity * 100) + '%</strong></label>' +
+          '<button class="btn btn--small btn--ghost" type="button" data-clear-lut2="' + attr(lut.code) + '">移除 LUT2</button>' +
+          '</div>'
+        : '') +
+      '</div>' +
+      lut2PickerMarkup(lut.code) +
       (lut.styleGroup === 'video'
         ? '<p class="vlog-hint">提示：此 LUT 基于视频/灰片格调（' + esc(styleLabel(lut.styleCode)) + '），普通直出 JPG 套用时反差可能偏大，可适当降低强度查看参考效果。</p>'
         : '')
@@ -1341,17 +1448,30 @@
   function renderDetailPhotoCanvas(code) {
     if (detailPreviewMode !== 'photo' || !sessionPhoto || !E) return;
     var lut = LUT_BY_CODE.get(code);
+    var lut2 = detailLut2Code && detailLut2Code !== code ? LUT_BY_CODE.get(detailLut2Code) : null;
     var canvas = document.getElementById('detail-lut-canvas');
     if (!lut || !lut.zip || !canvas) return;
     var labelEl = document.querySelector('#compare .compare__labels span:first-child');
-    if (labelEl) labelEl.textContent = '正在加载 LUT…';
-    E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0).then(
-      function (lut3d) {
+    if (labelEl) labelEl.textContent = lut2 ? '正在加载双层 LUT…' : '正在加载 LUT…';
+
+    var tasks = [E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0)];
+    if (lut2 && lut2.zip) {
+      tasks.push(E.loadLut3d(lut2.code, lut2.zip, Number(lut2.zipBytes) || 0));
+    }
+
+    Promise.all(tasks).then(
+      function (loaded) {
         var c = document.getElementById('detail-lut-canvas');
         if (!c) return;
-        E.applyLutToCanvas(sessionPhoto.img, lut3d, c, { intensity: detailIntensity, maxEdge: 1280 });
+        var layers = [{ lut: loaded[0], intensity: detailIntensity }];
+        if (loaded[1]) layers.push({ lut: loaded[1], intensity: detailLut2Intensity });
+        E.applyLayersToCanvas(sessionPhoto.img, layers, c, { maxEdge: 1280 });
         var l = document.querySelector('#compare .compare__labels span:first-child');
-        if (l) l.textContent = 'LUT 效果 (' + Math.round(detailIntensity * 100) + '%)';
+        if (l) {
+          l.textContent = loaded[1]
+            ? 'LUT1 ' + Math.round(detailIntensity * 100) + '% + LUT2 ' + Math.round(detailLut2Intensity * 100) + '%'
+            : 'LUT 效果 (' + Math.round(detailIntensity * 100) + '%)';
+        }
       },
       function (err) {
         toast((err && err.message) || '加载 LUT 失败，请重试', 3600);
@@ -1390,8 +1510,16 @@
       '<p class="detail-overview">' + (lut.overview ? esc(lut.overview) : '官方暂未提供这款 LUT 的简介。') + '</p>' +
       '<div class="detail-tags">' +
       '<a class="tag tag--style" href="' + styleHref(lut.styleCode) + '">' + esc(styleLabel(lut.styleCode)) + '</a>' +
+      (lut.toneIds || []).map(function (id) { return '<a class="tag tag--tone" href="' + toneHref(id) + '">' + esc(toneOf(id).name) + '</a>'; }).join('') +
       (lut.sceneIds || []).map(function (id) { return '<a class="tag tag--scene" href="' + sceneHref(id) + '">' + esc(sceneOf(id).name) + '</a>'; }).join('') +
       '</div>' +
+      ((lut.palette && lut.palette.length)
+        ? '<div class="detail-palette" aria-label="色彩倾向色带"><span class="detail-palette__label">色彩指纹</span><div class="detail-palette__swatches">' +
+          lut.palette.map(function (hex, idx) {
+            var names = ['暗部', '冷色', '中灰', '暖色', '高光'];
+            return '<span class="detail-swatch" title="' + names[idx] + ' ' + attr(hex) + '"><i style="background:' + attr(hex) + '"></i><em>' + names[idx] + '</em></span>';
+          }).join('') + '</div></div>'
+        : '') +
       '<div class="detail-actions">' + downloadButton(lut) +
       (lut.zip ? '<button class="btn btn--ghost" type="button" data-download-cube="' + attr(lut.code) + '">提取 .cube</button>' : '') +
       '<button class="btn btn--ghost' + (fav ? ' is-active' : '') + '" type="button" data-toggle-fav="' + attr(lut.code) + '" aria-pressed="' + fav + '">' + (fav ? '♥ 已收藏' : '♡ 收藏') + '</button>' +
@@ -1962,6 +2090,114 @@
     );
   }
 
+  /* ---------- Color-Match Finder (#/match) ---------- */
+
+  var MATCH_PRESETS = [
+    {
+      id: 'teal-orange',
+      label: '青橘夜景',
+      palette: ['#182634', '#245269', '#5e564e', '#cf8147', '#f0cfa5'],
+      summary: ['冷暖分离', '阴影冷青', '高光暖橘'],
+      vec: [-0.07, -0.01, 0.06, 0.005, 0.0, -0.005, 1.05, 0.72, 0.04, 0.45, 0, 0.13],
+    },
+    {
+      id: 'warm-autumn',
+      label: '暖金秋日',
+      palette: ['#2b1e16', '#4a5568', '#8a735c', '#d89b56', '#f4e0bc'],
+      summary: ['整体偏暖', '胶片暖金'],
+      vec: [0.03, 0.06, 0.08, 0.005, 0.005, 0.0, 1.02, 0.68, 0.05, 0.48, 0, 0.05],
+    },
+    {
+      id: 'film-fade',
+      label: '日系胶片绿',
+      palette: ['#28302c', '#4b6b6e', '#7b877d', '#c4a688', '#e6e4d8'],
+      summary: ['胶片绿感', '柔和褪色'],
+      vec: [-0.015, 0.0, 0.02, 0.025, 0.02, 0.01, 0.76, 0.56, 0.095, 0.50, 0, 0.035],
+    },
+    {
+      id: 'bw-street',
+      label: '高反差黑白',
+      palette: ['#121212', '#3c3c3c', '#767676', '#b2b2b2', '#ededed'],
+      summary: ['黑白单色', '高反差'],
+      vec: [0, 0, 0, 0, 0, 0, 0.0, 0.84, 0.03, 0.44, 1, 0],
+    },
+  ];
+
+  function runMatchWithVector(vec, palette, summary, label, url, name) {
+    if (!E) return;
+    var matches = E.matchLutsByColorVec(vec, COLOR_PROFILES, LUTS, 8);
+    matchState = {
+      url: url || null,
+      name: name || '',
+      label: label || '',
+      analysis: { vec: vec, palette: palette, summary: summary },
+      matches: matches,
+    };
+  }
+
+  function matchView() {
+    pageTitle('以图找色');
+    var hasResult = !!(matchState.analysis && matchState.matches && matchState.matches.length);
+    var an = matchState.analysis;
+
+    return (
+      '<section class="page">' +
+      '<div class="page-head reveal"><span class="eyebrow"><span class="dot"></span>色彩指纹检索</span>' +
+      '<h1>传一张喜欢的照片，<br>找出<em>最接近的色调</em>。</h1>' +
+      '<p class="lede">在本地分析参考图的暗部、中间调、高光偏色与反差，从 210 款真实 .cube 色彩指纹中自动匹配最相似的 8 款 LUT（照片不上传服务器）。</p></div>' +
+      '<div class="match-stage">' +
+      '<div class="match-upload-bar">' +
+      '<button class="btn btn--primary" type="button" data-pick-match-photo>' + (matchState.url ? '换一张参考图' : '上传参考图匹配') + '</button>' +
+      '<div class="match-presets">' +
+      '<span class="faint small">或直接试预设色调：</span>' +
+      MATCH_PRESETS.map(function (p) {
+        return '<button class="quick-pill' + (matchState.label === p.label ? ' is-active' : '') + '" type="button" data-match-preset="' + attr(p.id) + '">' + esc(p.label) + '</button>';
+      }).join('') +
+      '</div></div>' +
+      (hasResult
+        ? '<div class="match-ref">' +
+          (matchState.url
+            ? '<div class="match-ref__img"><img class="is-loaded" src="' + attr(matchState.url) + '" alt="参考图"></div>'
+            : '<div class="match-ref__preset"><span>预设参考</span><strong>' + esc(matchState.label) + '</strong></div>') +
+          '<div class="match-ref__info">' +
+          '<h3>' + esc(matchState.name || matchState.label || '色彩分析结果') + '</h3>' +
+          '<div class="match-ref__tags">' + (an.summary || []).map(function (s) { return '<span class="tag tag--style">' + esc(s) + '</span>'; }).join('') + '</div>' +
+          '<div class="detail-palette__swatches">' + (an.palette || []).map(function (hex) {
+            return '<span class="detail-swatch"><i style="background:' + attr(hex) + '"></i></span>';
+          }).join('') + '</div>' +
+          '<div class="match-ref__actions">' +
+          '<button class="btn btn--small btn--primary" type="button" data-match-compare-top4>一键把前 4 名加入对比</button>' +
+          '<a class="btn btn--small btn--ghost" href="#/luts">回全部目录</a>' +
+          '</div></div></div>' +
+          '<div class="match-grid">' +
+          matchState.matches.map(function (m) {
+            var lut = m.lut;
+            var fav = isFavorite(lut.code);
+            var cmp = isCompared(lut.code);
+            return (
+              '<article class="match-card" data-code="' + attr(lut.code) + '">' +
+              '<div class="lut-card__frame">' +
+              '<a class="lut-card__media" href="' + lutHref(lut.code) + '">' +
+              cardImage(lut, 'lut-card__after', { alt: lut.title, eager: true }) +
+              '<div class="lut-card__badges"><span class="match-score">匹配 ' + m.score + '%</span>' + styleTag(lut.styleCode) + '</div>' +
+              paletteBar(lut) +
+              '</a>' +
+              '<div class="lut-card__quick">' +
+              '<button class="card-pill card-pill--fav' + (fav ? ' is-active' : '') + '" type="button" data-toggle-fav="' + attr(lut.code) + '" aria-label="收藏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7-4.5-9-8.8C1.4 8.3 3.4 4.5 7 4.5c2 0 3.7 1.1 5 2.7 1.3-1.6 3-2.7 5-2.7 3.6 0 5.6 3.8 4 7.2-2 4.3-9 8.8-9 8.8Z"></path></svg></button>' +
+              '<button class="card-pill card-pill--cmp' + (cmp ? ' is-active' : '') + '" type="button" data-toggle-compare="' + attr(lut.code) + '">' + (cmp ? '已对比' : '+ 对比') + '</button>' +
+              '</div></div>' +
+              '<div class="match-card__body">' +
+              '<div class="lut-card__title-row"><h3 class="lut-card__title"><a href="' + lutHref(lut.code) + '">' + esc(lut.title) + '</a></h3><span class="lut-card__downloads">' + esc(lut.creatorName) + '</span></div>' +
+              '<div class="match-reasons">' + (m.reasons || []).map(function (r) { return '<span class="tag tag--scene">' + esc(r) + '</span>'; }).join('') + '</div>' +
+              '</div></article>'
+            );
+          }).join('') +
+          '</div>'
+        : '<div class="photo-drop match-empty"><p>选一张你喜欢的电影剧照、小红书/IG 样图或日常照片，立刻为你匹配最接近的 8 款 LUMIX LUT。</p><button class="btn btn--primary" type="button" data-pick-match-photo>选择参考照片</button></div>') +
+      '</div></section>'
+    );
+  }
+
   /* ---------- Not found ---------- */
 
   function notFoundView(title, description) {
@@ -2029,6 +2265,8 @@
       html = favoritesView();
     } else if (top === 'compare') {
       html = compareView();
+    } else if (top === 'match') {
+      html = matchView();
     } else if (top === 'about') {
       html = aboutView();
     } else {
@@ -2116,17 +2354,32 @@
     if (button) button.setAttribute('aria-expanded', String(open));
   }
 
-  function handleExportGradedPhoto(code, intensity) {
+  function handleExportGradedPhoto(code, intensity, includeLut2) {
     if (!sessionPhoto || !E) return;
     var lut = LUT_BY_CODE.get(code);
     if (!lut || !lut.zip) return;
+    var lut2 = includeLut2 && detailLut2Code && detailLut2Code !== code ? LUT_BY_CODE.get(detailLut2Code) : null;
     toast('正在生成高分辨率调色样图…', 4000);
-    E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0)
-      .then(function (lut3d) { return E.exportGradedBlob(sessionPhoto.img, lut3d, intensity, 0.92); })
+    var tasks = [E.loadLut3d(lut.code, lut.zip, Number(lut.zipBytes) || 0)];
+    if (lut2 && lut2.zip) tasks.push(E.loadLut3d(lut2.code, lut2.zip, Number(lut2.zipBytes) || 0));
+
+    Promise.all(tasks)
+      .then(function (loaded) {
+        if (loaded[1]) {
+          return E.exportGradedBlob(
+            sessionPhoto.img,
+            [{ lut: loaded[0], intensity: intensity }, { lut: loaded[1], intensity: detailLut2Intensity }],
+            1,
+            0.92
+          );
+        }
+        return E.exportGradedBlob(sessionPhoto.img, loaded[0], intensity, 0.92);
+      })
       .then(function (blob) {
         var basePhoto = (sessionPhoto.name || 'photo').replace(/\.[^.]+$/, '');
         var cleanLut = (lut.title || lut.code).replace(/[\\/:*?"<>|]+/g, ' ').trim();
-        var outName = basePhoto + '_' + cleanLut + '.jpg';
+        var suffix = lut2 ? '+' + (lut2.title || lut2.code).replace(/[\\/:*?"<>|]+/g, ' ').trim() : '';
+        var outName = basePhoto + '_' + cleanLut + suffix + '.jpg';
         var res = E.triggerBlobDownload(blob, outName);
         toast(res.ok ? '已保存调色样图：' + outName : '保存被浏览器拦截，请重试', 3200);
       })
@@ -2236,7 +2489,81 @@
 
     var exportPhotoBtn = target.closest('[data-export-photo]');
     if (exportPhotoBtn) {
-      handleExportGradedPhoto(exportPhotoBtn.getAttribute('data-export-photo'), detailIntensity);
+      handleExportGradedPhoto(exportPhotoBtn.getAttribute('data-export-photo'), detailIntensity, true);
+      return;
+    }
+
+    if (target.closest('[data-toggle-lut2-picker]')) {
+      detailLut2PickerOpen = !detailLut2PickerOpen;
+      if (currentRoute && currentRoute.segments[0] === 'lut') {
+        var lut = LUT_BY_CODE.get(currentRoute.segments[1]);
+        var stage = document.getElementById('detail-compare-stage');
+        if (stage && lut) {
+          stage.innerHTML = photoCompareMarkup(lut);
+          initCompare();
+          renderDetailPhotoCanvas(lut.code);
+        }
+      }
+      return;
+    }
+
+    var pickLut2Btn = target.closest('[data-pick-lut2]');
+    if (pickLut2Btn) {
+      var l2Code = pickLut2Btn.getAttribute('data-pick-lut2');
+      var pCode = pickLut2Btn.getAttribute('data-primary-code');
+      detailLut2Code = l2Code;
+      detailLut2PickerOpen = false;
+      var pLut = LUT_BY_CODE.get(pCode);
+      var pStage = document.getElementById('detail-compare-stage');
+      if (pStage && pLut) {
+        pStage.innerHTML = photoCompareMarkup(pLut);
+        initCompare();
+        renderDetailPhotoCanvas(pCode);
+      }
+      toast('已叠加 LUT2：' + ((LUT_BY_CODE.get(l2Code) || {}).title || l2Code));
+      return;
+    }
+
+    var clearLut2Btn = target.closest('[data-clear-lut2]');
+    if (clearLut2Btn) {
+      var cCode = clearLut2Btn.getAttribute('data-clear-lut2');
+      detailLut2Code = null;
+      var cLut = LUT_BY_CODE.get(cCode);
+      var cStage = document.getElementById('detail-compare-stage');
+      if (cStage && cLut) {
+        cStage.innerHTML = photoCompareMarkup(cLut);
+        initCompare();
+        renderDetailPhotoCanvas(cCode);
+      }
+      toast('已移除 LUT2');
+      return;
+    }
+
+    if (target.closest('[data-pick-match-photo]') && matchUploadInput) {
+      matchUploadInput.value = '';
+      matchUploadInput.click();
+      return;
+    }
+
+    var presetBtn = target.closest('[data-match-preset]');
+    if (presetBtn) {
+      var pid = presetBtn.getAttribute('data-match-preset');
+      var preset = MATCH_PRESETS.filter(function (p) { return p.id === pid; })[0];
+      if (preset) {
+        runMatchWithVector(preset.vec, preset.palette, preset.summary, preset.label, null, '');
+        render();
+      }
+      return;
+    }
+
+    if (target.closest('[data-match-compare-top4]')) {
+      if (matchState.matches && matchState.matches.length) {
+        compareList = matchState.matches.slice(0, 4).map(function (m) { return m.lut.code; });
+        writeStorage(CMP_KEY, compareList);
+        updateNavBadges();
+        renderCompareDock();
+        navigate('/compare');
+      }
       return;
     }
 
@@ -2385,6 +2712,25 @@
       img.src = nextUrl;
       return;
     }
+    if (event.target.id === 'match-upload-input') {
+      var mFile = event.target.files && event.target.files[0];
+      if (!mFile || !E) return;
+      var mUrl = URL.createObjectURL(mFile);
+      var mImg = new Image();
+      mImg.onload = function () {
+        if (matchState.url) URL.revokeObjectURL(matchState.url);
+        var an = E.analyzeImageColors(mImg);
+        runMatchWithVector(an.vec, an.palette, an.summary, '', mUrl, mFile.name);
+        render();
+        toast('已为参考图匹配出最接近的 8 款 LUT');
+      };
+      mImg.onerror = function () {
+        URL.revokeObjectURL(mUrl);
+        toast('无法读取这张参考图，请换一张 JPG/PNG 重试');
+      };
+      mImg.src = mUrl;
+      return;
+    }
     if (event.target.id === 'fav-import-input') {
       var jsonFile = event.target.files && event.target.files[0];
       if (!jsonFile) return;
@@ -2460,12 +2806,35 @@
       }, 300);
       return;
     }
+    if (event.target.id === 'lut2-picker-input') {
+      detailLut2Query = event.target.value;
+      if (currentRoute && currentRoute.segments[0] === 'lut') {
+        var lut = LUT_BY_CODE.get(currentRoute.segments[1]);
+        var stage = document.getElementById('detail-compare-stage');
+        if (stage && lut) {
+          stage.innerHTML = photoCompareMarkup(lut);
+          initCompare();
+          renderDetailPhotoCanvas(lut.code);
+          var l2Input = document.getElementById('lut2-picker-input');
+          if (l2Input) { l2Input.focus(); l2Input.setSelectionRange(l2Input.value.length, l2Input.value.length); }
+        }
+      }
+      return;
+    }
     if (event.target.hasAttribute('data-detail-intensity')) {
       var dCode = event.target.getAttribute('data-detail-intensity');
       detailIntensity = Number(event.target.value) / 100;
       var valEl = document.getElementById('detail-intensity-val');
       if (valEl) valEl.textContent = Math.round(detailIntensity * 100) + '%';
       renderDetailPhotoCanvas(dCode);
+      return;
+    }
+    if (event.target.hasAttribute('data-lut2-intensity')) {
+      var pCode = event.target.getAttribute('data-lut2-intensity');
+      detailLut2Intensity = Number(event.target.value) / 100;
+      var val2El = document.getElementById('lut2-intensity-val');
+      if (val2El) val2El.textContent = Math.round(detailLut2Intensity * 100) + '%';
+      renderDetailPhotoCanvas(pCode);
       return;
     }
     if (event.target.hasAttribute('data-compare-intensity')) {

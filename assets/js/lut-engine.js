@@ -550,6 +550,95 @@
     }
   }
 
+  function applyDualLutToRgba(srcBytes, dstBytes, lut1, intensity1, lut2, intensity2) {
+    var k1 = intensity1 == null ? 1 : Math.max(0, Math.min(1, intensity1));
+    var k2 = intensity2 == null ? 1 : Math.max(0, Math.min(1, intensity2));
+    var inv255 = 1 / 255;
+
+    var N1 = lut1.size, d1 = lut1.data, min1 = lut1.domainMin, max1 = lut1.domainMax, maxIdx1 = N1 - 1;
+    var spanR1 = max1[0] - min1[0] || 1, spanG1 = max1[1] - min1[1] || 1, spanB1 = max1[2] - min1[2] || 1;
+    var sG1 = N1, sB1 = N1 * N1;
+
+    var N2 = lut2.size, d2 = lut2.data, min2 = lut2.domainMin, max2 = lut2.domainMax, maxIdx2 = N2 - 1;
+    var spanR2 = max2[0] - min2[0] || 1, spanG2 = max2[1] - min2[1] || 1, spanB2 = max2[2] - min2[2] || 1;
+    var sG2 = N2, sB2 = N2 * N2;
+
+    for (var p = 0; p < srcBytes.length; p += 4) {
+      var r0f = srcBytes[p] * inv255;
+      var g0f = srcBytes[p + 1] * inv255;
+      var b0f = srcBytes[p + 2] * inv255;
+
+      // Pass 1: LUT1
+      var rn = (r0f - min1[0]) / spanR1;
+      var gn = (g0f - min1[1]) / spanG1;
+      var bn = (b0f - min1[2]) / spanB1;
+      if (rn < 0) rn = 0; else if (rn > 1) rn = 1;
+      if (gn < 0) gn = 0; else if (gn > 1) gn = 1;
+      if (bn < 0) bn = 0; else if (bn > 1) bn = 1;
+
+      var rx = rn * maxIdx1, gx = gn * maxIdx1, bx = bn * maxIdx1;
+      var r0 = rx | 0, g0 = gx | 0, b0 = bx | 0;
+      var r1 = r0 < maxIdx1 ? r0 + 1 : maxIdx1;
+      var g1 = g0 < maxIdx1 ? g0 + 1 : maxIdx1;
+      var b1 = b0 < maxIdx1 ? b0 + 1 : maxIdx1;
+      var fr = rx - r0, fg = gx - g0, fb = bx - b0;
+      var ir = 1 - fr, ig = 1 - fg, ib = 1 - fb;
+
+      var i000 = (b0 * sB1 + g0 * sG1 + r0) * 3, i100 = (b0 * sB1 + g0 * sG1 + r1) * 3;
+      var i010 = (b0 * sB1 + g1 * sG1 + r0) * 3, i110 = (b0 * sB1 + g1 * sG1 + r1) * 3;
+      var i001 = (b1 * sB1 + g0 * sG1 + r0) * 3, i101 = (b1 * sB1 + g0 * sG1 + r1) * 3;
+      var i011 = (b1 * sB1 + g1 * sG1 + r0) * 3, i111 = (b1 * sB1 + g1 * sG1 + r1) * 3;
+
+      var rOut1 = ((d1[i000] * ir + d1[i100] * fr) * ig + (d1[i010] * ir + d1[i110] * fr) * fg) * ib +
+                  ((d1[i001] * ir + d1[i101] * fr) * ig + (d1[i011] * ir + d1[i111] * fr) * fg) * fb;
+      var gOut1 = ((d1[i000 + 1] * ir + d1[i100 + 1] * fr) * ig + (d1[i010 + 1] * ir + d1[i110 + 1] * fr) * fg) * ib +
+                  ((d1[i001 + 1] * ir + d1[i101 + 1] * fr) * ig + (d1[i011 + 1] * ir + d1[i111 + 1] * fr) * fg) * fb;
+      var bOut1 = ((d1[i000 + 2] * ir + d1[i100 + 2] * fr) * ig + (d1[i010 + 2] * ir + d1[i110 + 2] * fr) * fg) * ib +
+                  ((d1[i001 + 2] * ir + d1[i101 + 2] * fr) * ig + (d1[i011 + 2] * ir + d1[i111 + 2] * fr) * fg) * fb;
+
+      var rMid = r0f + (rOut1 - r0f) * k1;
+      var gMid = g0f + (gOut1 - g0f) * k1;
+      var bMid = b0f + (bOut1 - b0f) * k1;
+
+      // Pass 2: LUT2
+      rn = (rMid - min2[0]) / spanR2;
+      gn = (gMid - min2[1]) / spanG2;
+      bn = (bMid - min2[2]) / spanB2;
+      if (rn < 0) rn = 0; else if (rn > 1) rn = 1;
+      if (gn < 0) gn = 0; else if (gn > 1) gn = 1;
+      if (bn < 0) bn = 0; else if (bn > 1) bn = 1;
+
+      rx = rn * maxIdx2; gx = gn * maxIdx2; bx = bn * maxIdx2;
+      r0 = rx | 0; g0 = gx | 0; b0 = bx | 0;
+      r1 = r0 < maxIdx2 ? r0 + 1 : maxIdx2;
+      g1 = g0 < maxIdx2 ? g0 + 1 : maxIdx2;
+      b1 = b0 < maxIdx2 ? b0 + 1 : maxIdx2;
+      fr = rx - r0; fg = gx - g0; fb = bx - b0;
+      ir = 1 - fr; ig = 1 - fg; ib = 1 - fb;
+
+      i000 = (b0 * sB2 + g0 * sG2 + r0) * 3; i100 = (b0 * sB2 + g0 * sG2 + r1) * 3;
+      i010 = (b0 * sB2 + g1 * sG2 + r0) * 3; i110 = (b0 * sB2 + g1 * sG2 + r1) * 3;
+      i001 = (b1 * sB2 + g0 * sG2 + r0) * 3; i101 = (b1 * sB2 + g0 * sG2 + r1) * 3;
+      i011 = (b1 * sB2 + g1 * sG2 + r0) * 3; i111 = (b1 * sB2 + g1 * sG2 + r1) * 3;
+
+      var rOut2 = ((d2[i000] * ir + d2[i100] * fr) * ig + (d2[i010] * ir + d2[i110] * fr) * fg) * ib +
+                  ((d2[i001] * ir + d2[i101] * fr) * ig + (d2[i011] * ir + d2[i111] * fr) * fg) * fb;
+      var gOut2 = ((d2[i000 + 1] * ir + d2[i100 + 1] * fr) * ig + (d2[i010 + 1] * ir + d2[i110 + 1] * fr) * fg) * ib +
+                  ((d2[i001 + 1] * ir + d2[i101 + 1] * fr) * ig + (d2[i011 + 1] * ir + d2[i111 + 1] * fr) * fg) * fb;
+      var bOut2 = ((d2[i000 + 2] * ir + d2[i100 + 2] * fr) * ig + (d2[i010 + 2] * ir + d2[i110 + 2] * fr) * fg) * ib +
+                  ((d2[i001 + 2] * ir + d2[i101 + 2] * fr) * ig + (d2[i011 + 2] * ir + d2[i111 + 2] * fr) * fg) * fb;
+
+      var rFinal = (rMid + (rOut2 - rMid) * k2) * 255;
+      var gFinal = (gMid + (gOut2 - gMid) * k2) * 255;
+      var bFinal = (bMid + (bOut2 - bMid) * k2) * 255;
+
+      dstBytes[p] = rFinal < 0 ? 0 : rFinal > 255 ? 255 : (rFinal + 0.5) | 0;
+      dstBytes[p + 1] = gFinal < 0 ? 0 : gFinal > 255 ? 255 : (gFinal + 0.5) | 0;
+      dstBytes[p + 2] = bFinal < 0 ? 0 : bFinal > 255 ? 255 : (bFinal + 0.5) | 0;
+      dstBytes[p + 3] = srcBytes[p + 3];
+    }
+  }
+
   function getScaledDimensions(width, height, maxEdge) {
     if (!maxEdge || (width <= maxEdge && height <= maxEdge)) {
       return { width: width, height: height };
@@ -594,10 +683,39 @@
     return dims;
   }
 
-  function exportGradedBlob(sourceImg, lut3d, intensity, quality) {
+  function applyLayersToCanvas(sourceImg, layers, canvas, options) {
+    var valid = (layers || []).filter(function (item) { return item && item.lut; });
+    if (!valid.length) return null;
+    var opts = options || {};
+    var maxEdge = opts.maxEdge === 0 ? 0 : (opts.maxEdge || 1280);
+    var dims = getScaledDimensions(
+      sourceImg.naturalWidth || sourceImg.width,
+      sourceImg.naturalHeight || sourceImg.height,
+      maxEdge
+    );
+    if (canvas.width !== dims.width) canvas.width = dims.width;
+    if (canvas.height !== dims.height) canvas.height = dims.height;
+
+    var ctx = canvas.getContext('2d');
+    var srcData = getCachedSourceImageData(sourceImg, dims.width, dims.height);
+    var outData = ctx.createImageData(dims.width, dims.height);
+    if (valid.length === 1) {
+      applyLutToRgba(srcData.data, outData.data, valid[0].lut, valid[0].intensity);
+    } else {
+      applyDualLutToRgba(srcData.data, outData.data, valid[0].lut, valid[0].intensity, valid[1].lut, valid[1].intensity);
+    }
+    ctx.putImageData(outData, 0, 0);
+    return dims;
+  }
+
+  function exportGradedBlob(sourceImg, lutOrLayers, intensity, quality) {
     return new Promise(function (resolve, reject) {
       var canvas = document.createElement('canvas');
-      applyLutToCanvas(sourceImg, lut3d, canvas, { intensity: intensity, maxEdge: 0 });
+      if (Array.isArray(lutOrLayers)) {
+        applyLayersToCanvas(sourceImg, lutOrLayers, canvas, { maxEdge: 0 });
+      } else {
+        applyLutToCanvas(sourceImg, lutOrLayers, canvas, { intensity: intensity, maxEdge: 0 });
+      }
       if (canvas.toBlob) {
         canvas.toBlob(function (blob) {
           if (blob) resolve(blob);
@@ -607,6 +725,167 @@
         reject(new Error('当前浏览器不支持导出图片'));
       }
     });
+  }
+
+  /* ---------- Reference-Image Color Analyzer & Matcher ---------- */
+
+  function rgbToHex(r, g, b) {
+    var clamp = function (v) { return Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0'); };
+    return '#' + clamp(r) + clamp(g) + clamp(b);
+  }
+
+  function analyzeImageColors(imgOrCanvas) {
+    var size = 96;
+    var c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(imgOrCanvas, 0, 0, size, size);
+    var data = ctx.getImageData(0, 0, size, size).data;
+
+    var pixels = [];
+    var shadSum = [0, 0, 0, 0];
+    var midSum = [0, 0, 0, 0];
+    var highSum = [0, 0, 0, 0];
+    var satSum = 0;
+
+    for (var i = 0; i < data.length; i += 4) {
+      var r = data[i] / 255;
+      var g = data[i + 1] / 255;
+      var b = data[i + 2] / 255;
+      var y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      var mx = Math.max(r, g, b);
+      var mn = Math.min(r, g, b);
+      var ch = mx - mn;
+      satSum += ch;
+      pixels.push({ r: r, g: g, b: b, y: y, ch: ch });
+
+      if (y < 0.30) {
+        shadSum[0] += r; shadSum[1] += g; shadSum[2] += b; shadSum[3] += 1;
+      } else if (y <= 0.70) {
+        midSum[0] += r; midSum[1] += g; midSum[2] += b; midSum[3] += 1;
+      } else {
+        highSum[0] += r; highSum[1] += g; highSum[2] += b; highSum[3] += 1;
+      }
+    }
+
+    var n = pixels.length || 1;
+    var shad = shadSum[3] ? [shadSum[0] / shadSum[3], shadSum[1] / shadSum[3], shadSum[2] / shadSum[3]] : [0.15, 0.15, 0.15];
+    var mid = midSum[3] ? [midSum[0] / midSum[3], midSum[1] / midSum[3], midSum[2] / midSum[3]] : [0.48, 0.48, 0.48];
+    var high = highSum[3] ? [highSum[0] / highSum[3], highSum[1] / highSum[3], highSum[2] / highSum[3]] : [0.82, 0.82, 0.82];
+
+    var sortedY = pixels.map(function (p) { return p.y; }).sort(function (a, b) { return a - b; });
+    var lift = sortedY[Math.floor(n * 0.05)] || 0;
+    var p10 = sortedY[Math.floor(n * 0.10)] || 0;
+    var p90 = sortedY[Math.floor(n * 0.90)] || 1;
+    var lumaMid = sortedY[Math.floor(n * 0.50)] || 0.5;
+    var contrast = Math.max(0.1, p90 - p10);
+
+    var avgChroma = satSum / n;
+    var sat = Math.max(0, Math.min(1.6, avgChroma * 4.2));
+    var isMono = avgChroma < 0.045 ? 1 : 0;
+
+    var warmShad = shad[0] - shad[2];
+    var warmMid = mid[0] - mid[2];
+    var warmHigh = high[0] - high[2];
+    var tintShad = shad[1] - (shad[0] + shad[2]) / 2;
+    var tintMid = mid[1] - (mid[0] + mid[2]) / 2;
+    var tintHigh = high[1] - (high[0] + high[2]) / 2;
+    var splitTone = warmHigh - warmShad;
+
+    // Pick 2 representative chromatic swatches (coolest & warmest) + shadow/mid/high
+    var sortedByWarm = pixels.filter(function (p) { return p.ch > 0.06; }).sort(function (a, b) { return (a.r - a.b) - (b.r - b.b); });
+    var coolPick = sortedByWarm.length ? sortedByWarm[Math.floor(sortedByWarm.length * 0.15)] : mid;
+    var warmPick = sortedByWarm.length ? sortedByWarm[Math.floor(sortedByWarm.length * 0.85)] : mid;
+
+    var palette = [
+      rgbToHex(shad[0], shad[1], shad[2]),
+      rgbToHex(coolPick.r != null ? coolPick.r : coolPick[0], coolPick.g != null ? coolPick.g : coolPick[1], coolPick.b != null ? coolPick.b : coolPick[2]),
+      rgbToHex(mid[0], mid[1], mid[2]),
+      rgbToHex(warmPick.r != null ? warmPick.r : warmPick[0], warmPick.g != null ? warmPick.g : warmPick[1], warmPick.b != null ? warmPick.b : warmPick[2]),
+      rgbToHex(high[0], high[1], high[2]),
+    ];
+
+    var summary = [];
+    if (isMono) summary.push('黑白单色');
+    else {
+      if (warmMid > 0.03) summary.push('整体偏暖');
+      else if (warmMid < -0.025) summary.push('整体偏冷');
+      if (splitTone > 0.05) summary.push('冷暖分离');
+      if (sat > 1.08) summary.push('高饱和');
+      else if (sat < 0.78) summary.push('低饱和清淡');
+    }
+    if (lift > 0.08 || contrast < 0.58) summary.push('柔和褪色');
+    else if (contrast > 0.76) summary.push('高反差');
+    if (!summary.length) summary.push('色彩均衡');
+
+    return {
+      vec: [warmShad, warmMid, warmHigh, tintShad, tintMid, tintHigh, sat, contrast, lift, lumaMid, isMono, splitTone],
+      palette: palette,
+      summary: summary,
+    };
+  }
+
+  function buildMatchReasons(refVec, lutVec) {
+    var reasons = [];
+    if (refVec[10] === 1 && lutVec[10] === 1) {
+      reasons.push('纯粹黑白');
+      if (Math.abs(refVec[7] - lutVec[7]) < 0.14) reasons.push('反差接近');
+      return reasons;
+    }
+    if (lutVec[0] <= -0.02 && refVec[0] <= -0.01) reasons.push('阴影冷青');
+    else if (lutVec[0] >= 0.02 && refVec[0] >= 0.01) reasons.push('阴影暖调');
+    if (lutVec[2] >= 0.025 && refVec[2] >= 0.015) reasons.push('高光暖金');
+    else if (lutVec[2] <= -0.02 && refVec[2] <= -0.01) reasons.push('高光清冷');
+    if (lutVec[11] >= 0.045 && refVec[11] >= 0.03) reasons.push('青橘分离');
+    if (lutVec[3] >= 0.012 && refVec[3] >= 0.005) reasons.push('胶片绿感');
+    if (lutVec[8] >= 0.075 && refVec[8] >= 0.06) reasons.push('暗部褪色');
+    if (Math.abs(lutVec[6] - refVec[6]) < 0.18) reasons.push(lutVec[6] > 1.05 ? '饱满鲜明' : '饱和度相近');
+    if (Math.abs(lutVec[7] - refVec[7]) < 0.12) reasons.push('反差接近');
+    if (!reasons.length) reasons.push('整体色彩倾向相近');
+    return reasons.slice(0, 3);
+  }
+
+  function matchLutsByColorVec(refVec, profilesMap, luts, limit) {
+    var weights = [2.2, 2.5, 2.2, 1.5, 1.5, 1.2, 0.85, 1.0, 1.4, 0.7, 0, 1.8];
+    var scored = [];
+    for (var i = 0; i < luts.length; i += 1) {
+      var lut = luts[i];
+      var profile = profilesMap[lut.code];
+      if (!profile || !profile.vec) continue;
+      var v = profile.vec;
+      if (refVec[10] !== v[10]) {
+        // Strong gate between mono and color
+        var monoDist = 1.6 + Math.abs(refVec[7] - v[7]);
+        scored.push({
+          lut: lut,
+          profile: profile,
+          dist: monoDist,
+          score: Math.max(15, Math.round(100 * Math.exp(-monoDist * 1.4))),
+          reasons: buildMatchReasons(refVec, v),
+        });
+        continue;
+      }
+      var sumSq = 0;
+      for (var j = 0; j < 12; j += 1) {
+        if (j === 10) continue;
+        var diff = (refVec[j] || 0) - (v[j] || 0);
+        sumSq += weights[j] * diff * diff;
+      }
+      var dist = Math.sqrt(sumSq);
+      var score = Math.max(35, Math.min(99, Math.round(100 * Math.exp(-dist * 1.15))));
+      scored.push({
+        lut: lut,
+        profile: profile,
+        dist: dist,
+        score: score,
+        reasons: buildMatchReasons(refVec, v),
+      });
+    }
+    scored.sort(function (a, b) {
+      return a.dist - b.dist || b.lut.downloads - a.lut.downloads;
+    });
+    return scored.slice(0, limit || 8);
   }
 
   /* ---------- Reliable Blob Download ---------- */
@@ -651,8 +930,12 @@
     loadLut3d: loadLut3d,
     sampleTrilinear: sampleTrilinear,
     applyLutToRgba: applyLutToRgba,
+    applyDualLutToRgba: applyDualLutToRgba,
     applyLutToCanvas: applyLutToCanvas,
+    applyLayersToCanvas: applyLayersToCanvas,
     exportGradedBlob: exportGradedBlob,
+    analyzeImageColors: analyzeImageColors,
+    matchLutsByColorVec: matchLutsByColorVec,
     isInAppBrowser: isInAppBrowser,
     triggerBlobDownload: triggerBlobDownload,
   };

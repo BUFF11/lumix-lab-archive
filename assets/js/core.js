@@ -87,6 +87,14 @@
       }
       if (!found) return false;
     }
+    if (skip !== 'tone' && Array.isArray(filters.tone) && filters.tone.length) {
+      var tids = lut.toneIds || [];
+      var foundTone = false;
+      for (var t = 0; t < filters.tone.length; t += 1) {
+        if (tids.indexOf(filters.tone[t]) >= 0) { foundTone = true; break; }
+      }
+      if (!foundTone) return false;
+    }
     if (skip !== 'creator' && filters.creator && lut.creatorCode !== filters.creator) return false;
     if (skip !== 'q' && filters.q) {
       var tokens = normalizeText(filters.q).split(' ').filter(Boolean);
@@ -157,6 +165,9 @@
       } else if (facet === 'scene') {
         var ids = lut.sceneIds || [];
         for (var j = 0; j < ids.length; j += 1) counts[ids[j]] = (counts[ids[j]] || 0) + 1;
+      } else if (facet === 'tone') {
+        var tids = lut.toneIds || [];
+        for (var k = 0; k < tids.length; k += 1) counts[tids[k]] = (counts[tids[k]] || 0) + 1;
       } else if (facet === 'creator') {
         counts[lut.creatorCode] = (counts[lut.creatorCode] || 0) + 1;
       }
@@ -180,6 +191,7 @@
       style: listParam(params, 'style'),
       country: listParam(params, 'country'),
       scene: listParam(params, 'scene'),
+      tone: listParam(params, 'tone'),
       creator: params.get('creator') || '',
       fav: params.get('fav') === '1',
       sort: sort,
@@ -190,7 +202,7 @@
     var params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.genre) params.set('genre', state.genre);
-    ['style', 'country', 'scene'].forEach(function (key) {
+    ['style', 'country', 'scene', 'tone'].forEach(function (key) {
       var values = Array.isArray(state[key]) ? state[key] : [];
       if (values.length) params.set(key, values.slice().sort().join(','));
     });

@@ -26,6 +26,7 @@ const luts = [
     releasedAt: '2026-11-18',
     officialTop: true,
     sceneIds: ['seascape', 'snow', 'street', 'portrait', 'daily'],
+    toneIds: ['warm', 'vivid'],
     scenes: [{ id: 'seascape', name: '海边 / 海岸' }],
   },
   {
@@ -46,6 +47,7 @@ const luts = [
     releasedAt: '2025-01-01',
     officialTop: false,
     sceneIds: ['night', 'cinema'],
+    toneIds: ['cool', 'teal-orange'],
     scenes: [{ id: 'night', name: '夜景 / 城市灯光' }],
   },
   {
@@ -84,6 +86,8 @@ assert.equal(C.filterLuts(luts, { genre: 'movie' }).length, 1);
 assert.equal(C.filterLuts(luts, { q: '人像' }).length, 2);
 assert.equal(C.filterLuts(luts, { fav: true }, new Set(['lut_0002'])).length, 1);
 assert.equal(C.filterLuts(luts, { fav: true }, new Set(['lut_0002']))[0].code, 'lut_0002');
+assert.equal(C.filterLuts(luts, { tone: ['warm'] }).length, 1);
+assert.equal(C.filterLuts(luts, { tone: ['teal-orange'] })[0].code, 'lut_0002');
 
 assert.equal(C.sortLuts(luts, 'released-desc')[0].code, 'lut_0001');
 assert.equal(C.sortLuts(luts, 'released-asc')[0].code, 'lut_0002');
@@ -94,12 +98,13 @@ const counts = C.facetCounts(luts, { country: ['CHN'] }, 'style');
 assert.equal(counts.STD, 1);
 assert.equal(counts.VLOG, undefined);
 
-const query = C.parseQuery('q=night&style=VLOG,STD&scene=night&fav=1&sort=downloads-desc');
+const query = C.parseQuery('q=night&style=VLOG,STD&scene=night&tone=warm,cool&fav=1&sort=downloads-desc');
 assert.equal(query.q, 'night');
 assert.equal(query.style.join(','), 'VLOG,STD');
+assert.equal(query.tone.join(','), 'warm,cool');
 assert.equal(query.fav, true);
 assert.equal(query.sort, 'downloads-desc');
-assert.equal(C.buildQuery(query), '?q=night&style=STD%2CVLOG&scene=night&fav=1&sort=downloads-desc');
+assert.equal(C.buildQuery(query), '?q=night&style=STD%2CVLOG&scene=night&tone=cool%2Cwarm&fav=1&sort=downloads-desc');
 assert.equal(C.parseQuery(C.buildQuery(query)).q, 'night');
 
 const related = C.relatedLuts(luts, luts[0], 2);
