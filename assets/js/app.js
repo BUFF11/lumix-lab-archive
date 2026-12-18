@@ -221,6 +221,56 @@
     );
   }
 
+  /* ---------- Downloads: try mirrors in order when Cloudflare is unreachable ---------- */
+
+  var ARCHIVE_REPO = 'BUFF11/lumix-lab-archive';
+  var ARCHIVE_BRANCH = 'main';
+  var ZIP_CDN_SOURCES = [
+    { name: 'jsDelivr CDN', base: 'https://cdn.jsdelivr.net/gh/' + ARCHIVE_REPO + '@' + ARCHIVE_BRANCH + '/' },
+    { name: 'jsDelivr Gcore', base: 'https://gcore.jsdelivr.net/gh/' + ARCHIVE_REPO + '@' + ARCHIVE_BRANCH + '/' },
+    { name: 'GitHub Raw', base: 'https://raw.githubusercontent.com/' + ARCHIVE_REPO + '/' + ARCHIVE_BRANCH + '/' },
+    { name: 'jsDelivr Fastly', base: 'https://fastly.jsdelivr.net/gh/' + ARCHIVE_REPO + '@' + ARCHIVE_BRANCH + '/' }
+  ];
+  var activeDownloads = {};
+
+  function zipPath(zip) {
+    return String(zip || '').replace(/^\.?\//, '');
+  }
+
+  function zipDownloadName(lut) {
+    var base = lut.zipEntry ? String(lut.zipEntry).replace(/\.cube$/i, '') : lut.title || lut.code;
+    base = String(base).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return (base || lut.code) + '.zip';
+  }
+
+  function zipSources(zip) {
+    var path = zipPath(zip);
+    if (!path) return [];
+    var local = { name: '本站', url: path };
+    var mirrors = ZIP_CDN_SOURCES.map(function (source) {
+      return { name: source.name, url: source.base + path };
+    });
+    // Locally served copies (serve.py / LAN) are fastest from the same origin.
+    // The public site lives on workers.dev, which is blocked without a proxy
+    // in mainland China, so try the CDN mirrors first there.
+    var preferLocal =
+      location.protocol === 'http:' ||
+      location.hostname === 'localhost' ||
+      location.hostname === '127.0.0.1' ||
+      location.hostname === '::1';
+    return preferLocal ? [local].concat(mirrors) : mirrors.concat([local]);
+  }
+
+  function manualDownloadLinks(lut) {
+    var path = attr(zipPath(lut.zip));
+    var name = attr(zipDownloadName(lut));
+    var links = ZIP_CDN_SOURCES.map(function (source) {
+      return '<a href="' + attr(source.base + zipPath(lut.zip)) + '" target="_blank" rel="noopener" download="' + name + '">' + esc(source.name) + '</a>';
+    });
+    links.push('<a href="' + path + '" download="' + name + '">本站</a>');
+    return links.join(' · ');
+  }
+
   function downloadButton(lut, className) {
     if (!lut.zip) {
       return '<span class="btn btn--disabled ' + attr(className || '') + '">文件未镜像</span>';
@@ -231,11 +281,143 @@
       '" href="' +
       attr(lut.zip) +
       '" download="' +
-      attr(lut.zipEntry || lut.code + '.zip') +
+      attr(zipDownloadName(lut)) +
+      '" data-download="' +
+      attr(lut.code) +
+      '" data-download-name="' +
+      attr(zipDownloadName(lut)) +
+      '" data-download-bytes="' +
+      attr(lut.zipBytes || '') +
       '">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path></svg>' +
       '下载 LUT <span>' + esc(C.formatBytes(lut.zipBytes)) + '</span></a>'
     );
+  }
+
+  function readZipHead(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(new Uint8Array(reader.result || new ArrayBuffer(0))); };
+      reader.onerror = function () { reject(reader.error || new Error('读取失败')); };
+      reader.readAsArrayBuffer(blob.slice(0, 4));
+    });
+  }
+
+  function fetchZipBlob(url, expectedBytes, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (controller) { try { controller.abort(); } catch (error) { /* ignore */ } }
+        fail(new Error('请求超时'));
+      }, timeoutMs);
+
+      function fail(error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+
+      function succeed(blob) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(blob);
+      }
+
+      fetch(url, {
+        cache: 'no-store',
+        credentials: 'omit',
+        mode: 'cors',
+        signal: controller ? controller.signal : undefined
+      })
+        .then(function (response) {
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.blob();
+        })
+        .then(function (blob) {
+          return readZipHead(blob).then(function (head) {
+            if (expectedBytes && blob.size !== expectedBytes) throw new Error('文件大小不符');
+            if (!(head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04)) {
+              throw new Error('不是有效的 zip 文件');
+            }
+            return blob;
+          });
+        })
+        .then(succeed, fail);
+    });
+  }
+
+  function saveZipBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    try {
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.rel = 'noopener';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      return false;
+    }
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    return true;
+  }
+
+  function startDownload(trigger) {
+    var code = trigger.getAttribute('data-download');
+    var lut = LUT_BY_CODE.get(code);
+    if (!lut || !lut.zip) return;
+    if (activeDownloads[code]) {
+      toast('正在获取下载，请稍候…');
+      return;
+    }
+    var filename = trigger.getAttribute('data-download-name') || zipDownloadName(lut);
+    var expectedBytes = Number(trigger.getAttribute('data-download-bytes')) || Number(lut.zipBytes) || 0;
+    var sources = zipSources(lut.zip);
+    if (!sources.length) return;
+    var buttons = document.querySelectorAll('[data-download="' + code + '"]');
+    activeDownloads[code] = true;
+    buttons.forEach(function (button) {
+      button.classList.add('is-loading');
+      button.setAttribute('aria-busy', 'true');
+    });
+    toast('正在获取 ' + filename + ' …', 1400);
+    var attempt = 0;
+
+    function cleanup() {
+      delete activeDownloads[code];
+      buttons.forEach(function (button) {
+        button.classList.remove('is-loading');
+        button.removeAttribute('aria-busy');
+      });
+    }
+
+    function tryNext() {
+      if (attempt >= sources.length) {
+        cleanup();
+        toast('下载失败：自动线路都没连上，请检查网络后重试，或点“下载线路”里的备用链接', 5200);
+        return;
+      }
+      var source = sources[attempt++];
+      fetchZipBlob(source.url, expectedBytes, 12000).then(function (blob) {
+        if (!saveZipBlob(blob, filename)) {
+          cleanup();
+          toast('文件已取到但保存失败，请点“下载线路”里的备用链接重试', 5200);
+          return;
+        }
+        cleanup();
+        toast('已开始下载：' + filename + '（' + source.name + '）', 3000);
+      }, function () {
+        tryNext();
+      });
+    }
+
+    tryNext();
   }
 
   function card(lut, options) {
@@ -847,7 +1029,9 @@
       '<div class="detail-note"><h3>关于这款 LUT</h3><p>这里保存的是官方下载包中的 grid33 版本，可直接导入 LUMIX Lab。发布日期取自 zip 内 .cube 文件的时间戳，可能与实际上线日相差 1–2 天。</p></div>' +
       '</div>' +
       '<div>' + compareMarkup(lut) +
-      '<div class="detail-note" style="margin-top:14px"><h3>文件信息</h3><p>' + (lut.zipEntry ? 'zip 内文件：' + esc(lut.zipEntry) : '官方 zip 尚未镜像') + '<br>' + (lut.zip ? '本地文件：' + esc(lut.zip) + ' · ' + esc(C.formatBytes(lut.zipBytes)) : '') + '</p></div>' +
+      '<div class="detail-note" style="margin-top:14px"><h3>文件信息</h3><p>' + (lut.zipEntry ? 'zip 内文件：' + esc(lut.zipEntry) : '官方 zip 尚未镜像') + '<br>' + (lut.zip ? '本地文件：' + esc(lut.zip) + ' · ' + esc(C.formatBytes(lut.zipBytes)) : '') + '</p>' +
+      (lut.zip ? '<h3 style="margin-top:16px">下载线路</h3><p>下载按钮会自动切换线路。如果一直失败，可直接尝试：' + manualDownloadLinks(lut) + '<br>微信等内置浏览器无法下载时，请点右上角「…」→「在浏览器打开」。</p>' : '') +
+      '</div>' +
       '</div></div>' +
       '<div class="detail-meta">' +
       '<dl class="meta-list">' +
@@ -1316,12 +1500,12 @@
 
   /* ---------- Clipboard / toast ---------- */
 
-  function toast(message) {
+  function toast(message, duration) {
     if (!toastEl) return;
     toastEl.textContent = message;
     toastEl.classList.add('is-visible');
     clearTimeout(toastEl._timer);
-    toastEl._timer = setTimeout(function () { toastEl.classList.remove('is-visible'); }, 2200);
+    toastEl._timer = setTimeout(function () { toastEl.classList.remove('is-visible'); }, duration || 2200);
   }
 
   function copyText(text) {
@@ -1357,6 +1541,15 @@
 
   document.addEventListener('click', function (event) {
     var target = event.target;
+
+    var downloadTrigger = target.closest('[data-download]');
+    if (downloadTrigger) {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!window.fetch || !window.URL || !URL.createObjectURL || !window.FileReader) return;
+      event.preventDefault();
+      startDownload(downloadTrigger);
+      return;
+    }
 
     if (target.closest('[data-open-search]')) { openSearch(); return; }
     if (target.closest('[data-close-search]')) { closeSearch(); return; }

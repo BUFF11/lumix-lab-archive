@@ -277,6 +277,12 @@ p {
   pointer-events: none;
 }
 
+.btn.is-loading {
+  opacity: 0.6;
+  pointer-events: none;
+  cursor: progress;
+}
+
 .btn svg {
   width: 15px;
   height: 15px;
