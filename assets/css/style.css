@@ -3631,11 +3631,19 @@ img.is-missing {
   display: flex;
   align-items: center;
   gap: 7px;
+  margin-top: 16px;
   margin-bottom: 14px;
   padding-bottom: 4px;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+}
+
+.quick-strip__sep {
+  flex: 0 0 1px;
+  height: 16px;
+  margin-inline: 2px;
+  background: var(--line-strong);
 }
 
 .quick-strip::-webkit-scrollbar {

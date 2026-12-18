@@ -1108,10 +1108,6 @@
       '<div class="quick-strip" aria-label="快捷筛选">' +
       '<button class="quick-pill' + (f.fav ? ' is-active' : '') + '" type="button" data-quick-fav>' +
       '♥ 仅看收藏' + (favCount ? ' <span>' + favCount + '</span>' : '') + '</button>' +
-      quickTones.map(function (t) {
-        var active = (f.tone || []).indexOf(t.id) >= 0;
-        return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="tone" data-quick-value="' + attr(t.id) + '">' + esc(t.label) + '</button>';
-      }).join('') +
       quickStyles.map(function (s) {
         var active = (f.style || []).indexOf(s.code) >= 0;
         return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="style" data-quick-value="' + attr(s.code) + '">' + esc(s.label) + '</button>';
@@ -1119,6 +1115,11 @@
       quickScenes.map(function (sc) {
         var active = (f.scene || []).indexOf(sc.id) >= 0;
         return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="scene" data-quick-value="' + attr(sc.id) + '">' + esc(sc.label) + '</button>';
+      }).join('') +
+      '<span class="quick-strip__sep" aria-hidden="true"></span>' +
+      quickTones.map(function (t) {
+        var active = (f.tone || []).indexOf(t.id) >= 0;
+        return '<button class="quick-pill' + (active ? ' is-active' : '') + '" type="button" data-quick-facet="tone" data-quick-value="' + attr(t.id) + '">' + esc(t.label) + '</button>';
       }).join('') +
       '</div>'
     );
@@ -1139,7 +1140,7 @@
       '<div class="browse-toolbar__right">' + sortSelect() +
       '<button class="mobile-filter" type="button" data-open-filters aria-label="打开筛选">筛选 <span class="arrow">→</span></button></div></div>' +
       '<div class="filter-bar" id="filter-bar">' +
-      facetPanel('style', '格调') + facetPanel('tone', '色调') + facetPanel('country', '国家') + facetPanel('scene', '场景') +
+      facetPanel('style', '格调') + facetPanel('country', '国家') + facetPanel('scene', '场景') + facetPanel('tone', '色调') +
       '</div>' +
       '<div class="active-filters" id="active-filters"></div>' +
       '<div class="browse-meta"><span id="result-count">共 <strong>0</strong> 款</span><span class="browse-meta__hint">facet 计数会随其他筛选变化</span></div>' +
